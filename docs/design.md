@@ -13,8 +13,8 @@ applies number formats the way an application displays them, reads large
 sheets row by row, sets cells of an existing XLSX file in place, and exports
 to HTML, JSON and PDF.
 
-It is pure computation over bytes: it writes its own ZIP container and
-never shells out to an office suite. Only `open`, `save` and `openRows`
+It is pure computation over bytes: it packs its ZIP container with core
+`archive` and never shells out to an office suite. Only `open`, `save` and `openRows`
 touch the disk, through `fs`; every codec has a `bytes` entry point. It
 needs no capability.
 
@@ -26,8 +26,6 @@ Out of scope:
   a bare name in a formula is `#NAME?`.
 - **Charts, images, pivot tables, macros** and the old binary `.xls`
   format.
-- **ZIP64.** Archives past the classic ZIP limits are refused rather than
-  written corrupt.
 
 ## Decisions
 
@@ -67,10 +65,12 @@ Out of scope:
   scanner. Element names are matched on their local part, since ODS prefixes
   everything and XLSX may. The walker was forked from `@deckyard/geo` and may
   diverge from it.
-- **A hand-written ZIP writer.** ODS requires `mimetype` to be the first
-  member and stored uncompressed, which `archive.pack` cannot do. Reading
-  uses `archive.unpack` behind a check of the central directory's declared
-  sizes.
+- **The ZIP container is core `archive`.** ODS requires `mimetype` to be the
+  first member and stored uncompressed: `archive.pack` keeps the order and
+  writes an entry marked `stored` with no extra field, so the media type
+  sits at byte 38. Every member has `mtime` 0, so a workbook always gives
+  the same bytes. Reading uses `archive.unpack` behind a check of the
+  central directory's declared sizes.
 - **Streaming where the format allows.** `openRows` decodes an XLSX sheet
   one row at a time. Gnumeric and CSV are not streamed: their reader holds
   the sheet and hands it out row by row behind the same cursor.
@@ -110,7 +110,7 @@ Out of scope:
 
 The deck throws `Error{kind: "sheets"}` (`ERROR_KIND`) for malformed files,
 bad arguments and format rules (a number-format code over
-`MAX_FORMAT_CODE`, an archive past the ZIP writer's member or size limits).
+`MAX_FORMAT_CODE`).
 A reached cap is kind `"limit"`: `MAX_NESTING`, the sheet-cell cap,
 `MAX_EXPORT_ROWS`, `MAX_FORMULA_TOKENS` and `MAX_FORMULA_DEPTH` at parse
 time, the ZIP reader's member and inflated-size caps (including
@@ -170,8 +170,9 @@ through LibreOffice and Gnumeric.
 
 ## Dependencies on the interpreter
 
-- Floor `>=0.28.0` (the calls 0.29.0 removes are replaced by their 0.28.0 forms): the UTF-8 codecs of `encoding.encode` / `decode` and
-  `strings.replicate` arrived in 0.27.0.
+- Floor `>=0.29.0`: `archive.Entry.stored` for the ODS `mimetype` member.
+- The UTF-8 codecs of `encoding.encode` / `decode` and `strings.replicate`
+  (0.27.0).
 - `binary`'s integer readers for the ZIP structures (0.26.0).
 - The bundled `csv` and `pdf` modules, and the `archive` and `compress`
   libraries.

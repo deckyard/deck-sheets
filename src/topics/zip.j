@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 
 # sheets - the ZIP container ODS and XLSX are packaged in.
 # Spliced into sheets.j via include - not a standalone module.
@@ -8,12 +8,11 @@
 /**
  * One member of an archive, on its way in.
  *
- * `stored` is the reason this file exists. ODF requires the `mimetype` member
- * to come first **and be stored uncompressed**, so that a magic-byte sniffer
- * finds the media type at a fixed offset. `archive.pack` preserves order but
- * always deflates with no per-entry control, and the file it produces is
- * identified as a generic ZIP rather than a spreadsheet. So the writer here
- * emits the headers itself. The measurement is in `docs/internal/zip.md`.
+ * ODF requires the `mimetype` member to come first **and be stored
+ * uncompressed**, so that a magic-byte sniffer finds the media type at a
+ * fixed offset. `archive.pack` keeps the order and writes a member whose
+ * entry is `stored` that way (no extra field, no data descriptor). See
+ * `docs/internal/zip.md`.
  *
  * @field name {string} the member path, forward slashes, no leading slash
  * @field data {bytes} the member's contents
@@ -25,47 +24,11 @@ def struct Member {
     stored as bool
 };
 
-/** The local file header signature. */
-def const SIG_LOCAL as int init 0x04034b50;
-
 /** The central directory header signature. */
 def const SIG_CENTRAL as int init 0x02014b50;
 
 /** The end-of-central-directory signature. */
 def const SIG_END as int init 0x06054b50;
-
-/** The ZIP version needed to extract: 2.0, which is deflate. */
-def const ZIP_VERSION as int init 20;
-
-/** The deflate compression method. */
-def const METHOD_DEFLATE as int init 8;
-
-/** The store-only compression method. */
-def const METHOD_STORE as int init 0;
-
-/**
- * The most members this writer will put in one archive.
- *
- * The end-of-central-directory record counts members in 16 bits, and this
- * writer emits no ZIP64 record, so past 65535 the archive would be silently
- * wrong. Refused rather than written corrupt.
- */
-def const MAX_MEMBERS as int init 65535;
-
-/**
- * The largest archive this writer will produce.
- *
- * Offsets in the central directory are 32 bits without a ZIP64 record, so 4
- * GiB is the hard ceiling. Refused rather than wrapped.
- */
-def const MAX_ARCHIVE as int init 4294967295;
-
-/**
- * The longest member path this writer will store, in bytes.
- *
- * The headers carry the path's length in 16 bits. Refused rather than wrapped.
- */
-def const MAX_NAME as int init 65535;
 
 /**
  * The most a container may inflate to: 256 MiB.
@@ -303,198 +266,18 @@ func partNameList(parts as map of string to bytes) {
  * Build an archive from its members, in the order given.
  *
  * Order is preserved because ODF depends on it. Each member is deflated
- * unless it asked to be stored.
+ * unless it asked to be stored. Every member has `mtime` 0, so the same
+ * workbook always gives the same bytes.
  *
  * @param members {list of Member} the members
  * @return {bytes} the archive
- * @throws {Error} kind "sheets" when there are too many members or the result is too large
  * @example
  *   def raw as bytes init zip($members);
  */
 func zip(members as list of Member) {
-    if (len($members) > MAX_MEMBERS) {
-        fail("a container may hold at most " + convert.toString(MAX_MEMBERS) +
-            " members; this one has " + convert.toString(len($members)));
-    }
-    def locals as list of bytes init [];
-    def centrals as list of bytes init [];
-    def offset as int init 0;
+    def entries as list of archive.Entry init [];
     for (def m in $members) {
-        def encoded as bytes init memberBody($m);
-        def nameBytes as bytes init encoding.encode("utf-8", $m.name);
-        def method as int init METHOD_DEFLATE;
-        if ($m.stored) {
-            $method = METHOD_STORE;
-        }
-        def sum as int init crc32Of($m.data);
-        if (len($nameBytes) > MAX_NAME) {
-            fail("a member path may be at most " + convert.toString(MAX_NAME) +
-                " bytes; this one is " + convert.toString(len($nameBytes)));
-        }
-        if (len($m.data) > MAX_ARCHIVE or len($encoded) > MAX_ARCHIVE) {
-            fail("the container is larger than the 4 GiB a ZIP without ZIP64 " +
-                "can address");
-        }
-
-        $locals[] = localHeader($nameBytes, $method, $sum, len($encoded), len($m.data));
-        $locals[] = $encoded;
-        $centrals[] = centralHeader(
-            $nameBytes,
-            $method,
-            $sum,
-            len($encoded),
-            len($m.data),
-            $offset);
-
-        $offset = $offset +
-            localHeaderSize(len($nameBytes)) + len($encoded);
-        if ($offset > MAX_ARCHIVE) {
-            fail("the container is larger than the 4 GiB a ZIP without ZIP64 " +
-                "can address");
-        }
+        $entries[] = archive.Entry{name: $m.name, data: $m.data, stored: $m.stored};
     }
-    def directory as bytes init binary.join($centrals);
-    if (len($directory) > MAX_ARCHIVE) {
-        fail("the container is larger than the 4 GiB a ZIP without ZIP64 " +
-            "can address");
-    }
-    def out as list of bytes init [];
-    $out[] = binary.join($locals);
-    $out[] = $directory;
-    $out[] = endRecord(len($members), len($directory), $offset);
-    return binary.join($out);
-}
-
-/**
- * A member's contents as they go on the wire.
- *
- * @param m {Member} the member
- * @return {bytes} the contents, deflated unless the member is stored
- */
-func memberBody(m as Member) {
-    if ($m.stored) {
-        return $m.data;
-    }
-    return compress.pack("deflate", $m.data);
-}
-
-/**
- * How long a local file header is, for the running offset.
- *
- * @param nameLength {int} the member path's length in bytes
- * @return {int} the header length
- */
-func localHeaderSize(nameLength as int) {
-    return 30 + $nameLength;
-}
-
-/**
- * The CRC-32 of a member, as the integer the headers carry.
- *
- * `crc.compute` hands back four big-endian bytes rather than an int, so this
- * is where they become one.
- *
- * @param data {bytes} the contents
- * @return {int} the checksum
- */
-func crc32Of(data as bytes) {
-    def digest as bytes init crc.compute("crc32", $data);
-    return binary.readUint("be", $digest, 0, 4);
-}
-
-/**
- * A local file header.
- *
- * The modification time and date are written as zero rather than from the
- * clock, so that writing the same workbook twice produces the same bytes and
- * a golden file stays stable.
- *
- * @param nameBytes {bytes} the member path, UTF-8
- * @param method {int} the compression method
- * @param sum {int} the CRC-32 of the uncompressed contents
- * @param packedSize {int} the stored length
- * @param plainSize {int} the uncompressed length
- * @return {bytes} the header
- */
-func localHeader(
-    nameBytes as bytes,
-    method as int,
-    sum as int,
-    packedSize as int,
-    plainSize as int) {
-    def out as list of bytes init [];
-    $out[] = binary.fromUint("le", SIG_LOCAL, 4);
-    $out[] = binary.fromUint("le", ZIP_VERSION, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", $method, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", $sum, 4);
-    $out[] = binary.fromUint("le", $packedSize, 4);
-    $out[] = binary.fromUint("le", $plainSize, 4);
-    $out[] = binary.fromUint("le", len($nameBytes), 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = $nameBytes;
-    return binary.join($out);
-}
-
-/**
- * A central directory header.
- *
- * @param nameBytes {bytes} the member path, UTF-8
- * @param method {int} the compression method
- * @param sum {int} the CRC-32 of the uncompressed contents
- * @param packedSize {int} the stored length
- * @param plainSize {int} the uncompressed length
- * @param offset {int} where the member's local header sits
- * @return {bytes} the header
- */
-func centralHeader(
-    nameBytes as bytes,
-    method as int,
-    sum as int,
-    packedSize as int,
-    plainSize as int,
-    offset as int) {
-    def out as list of bytes init [];
-    $out[] = binary.fromUint("le", SIG_CENTRAL, 4);
-    $out[] = binary.fromUint("le", ZIP_VERSION, 2);
-    $out[] = binary.fromUint("le", ZIP_VERSION, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", $method, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", $sum, 4);
-    $out[] = binary.fromUint("le", $packedSize, 4);
-    $out[] = binary.fromUint("le", $plainSize, 4);
-    $out[] = binary.fromUint("le", len($nameBytes), 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 4);
-    $out[] = binary.fromUint("le", $offset, 4);
-    $out[] = $nameBytes;
-    return binary.join($out);
-}
-
-/**
- * The end-of-central-directory record.
- *
- * @param count {int} how many members the archive holds
- * @param directorySize {int} the central directory's length
- * @param directoryOffset {int} where the central directory starts
- * @return {bytes} the record
- */
-func endRecord(count as int, directorySize as int, directoryOffset as int) {
-    def out as list of bytes init [];
-    $out[] = binary.fromUint("le", SIG_END, 4);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", 0, 2);
-    $out[] = binary.fromUint("le", $count, 2);
-    $out[] = binary.fromUint("le", $count, 2);
-    $out[] = binary.fromUint("le", $directorySize, 4);
-    $out[] = binary.fromUint("le", $directoryOffset, 4);
-    $out[] = binary.fromUint("le", 0, 2);
-    return binary.join($out);
+    return archive.pack("zip", $entries);
 }

@@ -3,13 +3,13 @@
 
 # The ZIP container
 
-Reading uses `archive.unpack`. Writing does not use `archive.pack`.
+Reading uses `archive.unpack`, writing `archive.pack`.
 
-## ODF requires a member the library cannot write
+## ODF requires a stored first member
 
 An ODF container must carry `mimetype` as its **first** member, **stored
-uncompressed**, so that a magic-byte sniffer finds the media type at a fixed
-offset:
+uncompressed** and with no extra field, so that a magic-byte sniffer finds the
+media type at a fixed offset:
 
 ```
 0..30    the local file header
@@ -17,37 +17,31 @@ offset:
 38..     the media type, in the clear
 ```
 
-`archive.pack` preserves the order it is given but always deflates, with no
-per-entry control. The result:
+`archive.pack` keeps the order it is given. An `archive.Entry` with
+`stored: true` is written with method 0, its sizes and CRC in the local header,
+no data descriptor and no extra field (Jennifer 0.29.0 on). The other members
+are deflated.
 
 | Writer | what `file(1)` reports |
 |---|---|
-| `archive.pack` | `Zip archive data, ... method=deflate` |
-| `src/topics/zip.j` | **`OpenDocument Spreadsheet`** |
+| `archive.pack`, every member deflated | `Zip archive data, ... method=deflate` |
+| `archive.pack`, `mimetype` stored first | **`OpenDocument Spreadsheet`** |
 
 A desktop treats a file identified as a generic archive as an archive, not a
-spreadsheet. So the deck writes the local file headers, central directory and
-end-of-central-directory record itself, choosing stored or deflated per
-member. The checksum comes from `crc.compute("crc32", b)`, which
-returns four big-endian `bytes` rather than an int, and the payload from
-`compress.pack("deflate", b)`.
-
-Checked with Python's `zipfile` (`testzip()` clean, CRCs correct), `unzip -t`
-and `file(1)`. A well-formed container can still be refused by a spreadsheet
+spreadsheet. A well-formed container can still be refused by a spreadsheet
 application, which is what `tools/validate-output.sh` checks in its own CI
 job.
 
-## Not supported
+## Timestamps
 
-- **No ZIP64.** Member count and offsets are 16 and 32 bits, so the writer
-  refuses more than 65 535 members or 4 GiB instead of writing a corrupt
-  archive. Reading large archives goes through `archive.unpack`, whose
-  ZIP64 support is untested here.
-- **No timestamps.** Modification time and date are written as zero, so the
-  same workbook always gives the same bytes.
+Every member is written with `mtime` 0: an all-zero MS-DOS date and no
+timestamp field, so the same workbook always gives the same bytes and no tool
+shows an invented date.
 
 ## Reading
 
 `archive.unpack` reads the central directory, so it handles **data
 descriptors** (general-purpose bit 3, sizes after the payload), which Excel™
-emits. Tested.
+emits. Tested. Before it inflates anything, the deck sums the sizes the
+central directory declares and refuses a container past `MAX_INFLATED` or
+`MAX_ENTRIES`.

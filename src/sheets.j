@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * sheets - read, edit and write spreadsheet formats over one cell model.
@@ -65,7 +65,6 @@ use path;
 use binary;
 use archive;
 use compress;
-use crc;
 use xml;
 use json;
 use regex;
