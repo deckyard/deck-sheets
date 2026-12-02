@@ -12,6 +12,8 @@ formats, styles, column widths and frozen panes, streams sheets too large to
 hold in memory, sets cells of an existing XLSX file in place, and exports to
 HTML, JSON and PDF.
 
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
+
 **[Documentation](https://deckyard.github.io/deck-sheets/)**
 
 ## Install
@@ -24,7 +26,7 @@ jvc vendors the deck's `src/` into `vendor/deckyard/sheets/`. Without jvc,
 unpack `src/` from a release archive (`deckyard-sheets-<version>.tar.gz`) into
 that directory.
 
-Requires Jennifer 0.28.0 or newer. No capabilities: no network, subprocesses
+Requires Jennifer 0.29.0 or newer. No capabilities: no network, subprocesses
 or database. `open` and `save` use `fs`; every codec also has a `bytes` entry
 point.
 
