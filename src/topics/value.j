@@ -79,7 +79,7 @@ def const DAY_SECONDS as int init 86400;
  * @example
  *   empty();
  */
-export func empty() {
+export func empty() as Value {
     return Value.Empty;
 }
 
@@ -91,7 +91,7 @@ export func empty() {
  * @example
  *   text("total");
  */
-export func text(body as string) {
+export func text(body as string) as Value {
     return Value.Text{body: $body};
 }
 
@@ -103,7 +103,7 @@ export func text(body as string) {
  * @example
  *   number(42.5);
  */
-export func number(amount as float) {
+export func number(amount as float) as Value {
     return Value.Number{amount: $amount};
 }
 
@@ -118,7 +118,7 @@ export func number(amount as float) {
  * @example
  *   integer(4);
  */
-export func integer(amount as int) {
+export func integer(amount as int) as Value {
     return Value.Number{amount: convert.toFloat($amount)};
 }
 
@@ -130,7 +130,7 @@ export func integer(amount as int) {
  * @example
  *   boolean(true);
  */
-export func boolean(flag as bool) {
+export func boolean(flag as bool) as Value {
     return Value.Bool{flag: $flag};
 }
 
@@ -142,7 +142,7 @@ export func boolean(flag as bool) {
  * @example
  *   date(time.fromIso("2026-10-02T00:00:00Z"));
  */
-export func date(at as time.Time) {
+export func date(at as time.Time) as Value {
     return Value.Stamp{at: $at, dateOnly: true};
 }
 
@@ -154,7 +154,7 @@ export func date(at as time.Time) {
  * @example
  *   stamp(time.now());
  */
-export func stamp(at as time.Time) {
+export func stamp(at as time.Time) as Value {
     return Value.Stamp{at: $at, dateOnly: false};
 }
 
@@ -167,7 +167,7 @@ export func stamp(at as time.Time) {
  * @example
  *   formula("B3*C2", "19.98");
  */
-export func formula(source as string, cached as string) {
+export func formula(source as string, cached as string) as Value {
     return Value.Formula{source: $source, cached: $cached};
 }
 
@@ -179,7 +179,7 @@ export func formula(source as string, cached as string) {
  * @example
  *   errorValue("#DIV/0!");
  */
-export func errorValue(code as string) {
+export func errorValue(code as string) as Value {
     return Value.Err{code: $code};
 }
 
@@ -191,7 +191,7 @@ export func errorValue(code as string) {
  * @example
  *   isEmpty(empty());   # true
  */
-export func isEmpty(v as Value) {
+export func isEmpty(v as Value) as bool {
     match ($v) {
         when Empty { return true; }
         else { return false; }
@@ -210,7 +210,7 @@ export func isEmpty(v as Value) {
  * @example
  *   kindOf(number(1.0));   # "number"
  */
-export func kindOf(v as Value) {
+export func kindOf(v as Value) as string {
     match ($v) {
         when Empty { return "empty"; }
         when Text(t) { return "text"; }
@@ -236,7 +236,7 @@ export func kindOf(v as Value) {
  *   asString(number(9.99));          # "9.99"
  *   asString(formula("A1", "42"));   # "42"
  */
-export func asString(v as Value) {
+export func asString(v as Value) as string {
     match ($v) {
         when Empty { return ""; }
         when Text(t) { return $t.body; }
@@ -310,7 +310,7 @@ func stampText(at as time.Time, dateOnly as bool) {
  *   asNumber(number(9.99));   # 9.99
  *   asNumber(text("42"));     # 42.0
  */
-export func asNumber(v as Value) {
+export func asNumber(v as Value) as float {
     match ($v) {
         when Empty { return 0.0; }
         when Number(n) { return $n.amount; }
@@ -378,7 +378,7 @@ func failNumber(code as string) {
  *   asBool(boolean(true));   # true
  *   asBool(number(1.0));     # true
  */
-export func asBool(v as Value) {
+export func asBool(v as Value) as bool {
     match ($v) {
         when Bool(b) { return $b.flag; }
         when Empty { return false; }
@@ -434,7 +434,7 @@ func failBool(v as Value) {
  * @example
  *   asTime(number(46297.0));   # 2026-10-02
  */
-export func asTime(v as Value) {
+export func asTime(v as Value) as time.Time {
     match ($v) {
         when Stamp(s) { return $s.at; }
         when Number(n) { return fromSerial($n.amount, false); }
@@ -470,7 +470,7 @@ func failTime(v as Value) {
  * @example
  *   parseIsoDate("2026-10-02");
  */
-export func parseIsoDate(body as string) {
+export func parseIsoDate(body as string) as time.Time {
     def trimmed as string init strings.trim($body);
     if ($trimmed == "") {
         fail("an empty value is not a date");
@@ -524,7 +524,7 @@ func dateOrigin(date1904 as bool, early as bool) {
  * @example
  *   toSerial(time.fromIso("2026-10-02T00:00:00Z"), false);   # 46297.0
  */
-export func toSerial(at as time.Time, date1904 as bool) {
+export func toSerial(at as time.Time, date1904 as bool) as float {
     # Try the late origin first, then redo the arithmetic from the early one
     # when the result lands below the phantom day.
     def seconds as int init time.seconds(time.sub($at, dateOrigin($date1904, false)));
@@ -552,7 +552,7 @@ export func toSerial(at as time.Time, date1904 as bool) {
  * @example
  *   fromSerial(46297.0, false);   # 2026-10-02
  */
-export func fromSerial(serial as float, date1904 as bool) {
+export func fromSerial(serial as float, date1904 as bool) as time.Time {
     if ($serial < 0.0) {
         fail("date serial " + convert.toString($serial) + " is negative");
     }

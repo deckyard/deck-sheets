@@ -29,7 +29,7 @@ export def enum Format {
  * @example
  *   formatOf("sales.xlsx");   # Format.Xlsx
  */
-export func formatOf(name as string) {
+export func formatOf(name as string) as Format {
     def ext as string init strings.lower(path.ext($name));
     match ($ext) {
         when ".ods" { return Format.Ods; }
@@ -60,7 +60,7 @@ export func formatOf(name as string) {
  * @example
  *   formatOfBytes(fs.readBytes("download.bin"));
  */
-export func formatOfBytes(raw as bytes) {
+export func formatOfBytes(raw as bytes) as Format {
     if (len($raw) >= 2 and $raw[0] == 0x1f and $raw[1] == 0x8b) {
         return Format.Gnumeric;
     }
@@ -128,7 +128,7 @@ func looksLikeGnumericXml(raw as bytes) {
  * @example
  *   readFormat($bytes, Format.Xlsx);
  */
-export func readFormat(raw as bytes, kind as Format) {
+export func readFormat(raw as bytes, kind as Format) as Workbook {
     match ($kind) {
         when Ods { return readOds($raw); }
         when Xlsx { return readXlsx($raw); }
@@ -150,7 +150,7 @@ export func readFormat(raw as bytes, kind as Format) {
  * @example
  *   writeFormat($wb, Format.Ods);
  */
-export func writeFormat(wb as Workbook, kind as Format) {
+export func writeFormat(wb as Workbook, kind as Format) as bytes {
     match ($kind) {
         when Ods { return writeOds($wb); }
         when Xlsx { return writeXlsx($wb); }
@@ -187,7 +187,7 @@ func utf8Text(raw as bytes) {
  * @example
  *   def wb as Workbook init open("sales.xlsx");
  */
-export func open(filePath as string) {
+export func open(filePath as string) as Workbook {
     if (not fs.exists($filePath)) {
         fail("no such file: " + quoted($filePath));
     }
@@ -206,7 +206,7 @@ export func open(filePath as string) {
  * @example
  *   def wb as Workbook init openDetected("upload.bin");
  */
-export func openDetected(filePath as string) {
+export func openDetected(filePath as string) as Workbook {
     if (not fs.exists($filePath)) {
         fail("no such file: " + quoted($filePath));
     }
@@ -226,7 +226,7 @@ export func openDetected(filePath as string) {
  * @example
  *   save($wb, "out.ods");
  */
-export func save(wb as Workbook, filePath as string) {
+export func save(wb as Workbook, filePath as string) as null {
     fs.writeBytes($filePath, writeFormat($wb, formatOf($filePath)));
 }
 
@@ -238,7 +238,7 @@ export func save(wb as Workbook, filePath as string) {
  * @example
  *   formatName(Format.Ods);   # "ods"
  */
-export func formatName(kind as Format) {
+export func formatName(kind as Format) as string {
     match ($kind) {
         when Ods { return "ods"; }
         when Xlsx { return "xlsx"; }

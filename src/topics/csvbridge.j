@@ -24,7 +24,7 @@ export def const CSV_SHEET_NAME as string init "Sheet1";
  * @example
  *   def wb as Workbook init readCsv(fs.readString("data.csv"), true);
  */
-export func readCsv(body as string, typed as bool) {
+export func readCsv(body as string, typed as bool) as Workbook {
     return readDelimited($body, ",", $typed);
 }
 
@@ -40,7 +40,7 @@ export func readCsv(body as string, typed as bool) {
  * @example
  *   def wb as Workbook init readDelimited($text, "\t", true);
  */
-export func readDelimited(body as string, delimiter as string, typed as bool) {
+export func readDelimited(body as string, delimiter as string, typed as bool) as Workbook {
     if (len($delimiter) != 1) {
         fail("a delimiter is one character, not " + quoted($delimiter));
     }
@@ -195,7 +195,7 @@ func looksLikeIsoDate(field as string) {
  * @example
  *   fs.writeString("out.csv", writeCsv($wb, ""));
  */
-export func writeCsv(wb as Workbook, sheetName as string) {
+export func writeCsv(wb as Workbook, sheetName as string) as string {
     return writeDelimited($wb, $sheetName, ",");
 }
 
@@ -211,7 +211,7 @@ export func writeCsv(wb as Workbook, sheetName as string) {
  * @example
  *   writeDelimited($wb, "Q3", "\t");
  */
-export func writeDelimited(wb as Workbook, sheetName as string, delimiter as string) {
+export func writeDelimited(wb as Workbook, sheetName as string, delimiter as string) as string {
     if (len($delimiter) != 1) {
         fail("a delimiter is one character, not " + quoted($delimiter));
     }
@@ -260,7 +260,7 @@ func firstOrNamedSheet(wb as Workbook, sheetName as string) {
  * @example
  *   fs.writeString("export.csv", writeCsvSafe($wb, ""));
  */
-export func writeCsvSafe(wb as Workbook, sheetName as string) {
+export func writeCsvSafe(wb as Workbook, sheetName as string) as string {
     def s as Sheet init firstOrNamedSheet($wb, $sheetName);
     def rows as list of list of string init [];
     for (def r in 0..$s.rowCount) {

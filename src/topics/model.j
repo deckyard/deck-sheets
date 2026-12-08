@@ -115,7 +115,7 @@ def struct Placed {
  * @example
  *   newSheet("Sheet1");
  */
-export func newSheet(name as string) {
+export func newSheet(name as string) as Sheet {
     checkSheetName($name);
     return Sheet{
         name: $name,
@@ -164,7 +164,7 @@ func checkSheetName(name as string) {
  * @example
  *   newWorkbook();
  */
-export func newWorkbook() {
+export func newWorkbook() as Workbook {
     return Workbook{sheets: [], date1904: false};
 }
 
@@ -180,7 +180,7 @@ export func newWorkbook() {
  * @example
  *   workbookWith("Sheet1");
  */
-export func workbookWith(name as string) {
+export func workbookWith(name as string) as Workbook {
     def sheets as list of Sheet init [];
     $sheets[] = newSheet($name);
     return Workbook{sheets: $sheets, date1904: false};
@@ -376,7 +376,7 @@ func sheetFrom(name as string, placed as list of Placed) {
  * @example
  *   cell($s, "B7");
  */
-export func cell(s as Sheet, at as string) {
+export func cell(s as Sheet, at as string) as Value {
     return cellAt($s, parseRef($at));
 }
 
@@ -389,7 +389,7 @@ export func cell(s as Sheet, at as string) {
  * @example
  *   cellAt($s, ref(6, 1));
  */
-export func cellAt(s as Sheet, at as Ref) {
+export func cellAt(s as Sheet, at as Ref) as Value {
     def key as string init cellRef($at);
     if (maps.has($s.cells, $key)) {
         return $s.cells[$key];
@@ -414,7 +414,7 @@ export func cellAt(s as Sheet, at as Ref) {
  * @example
  *   $s = setCell($s, "B7", number(42.5));
  */
-export func setCell(s as Sheet, at as string, v as Value) {
+export func setCell(s as Sheet, at as string, v as Value) as Sheet {
     return setCellAt($s, parseRef($at), $v);
 }
 
@@ -428,7 +428,7 @@ export func setCell(s as Sheet, at as string, v as Value) {
  * @example
  *   $s = setCellAt($s, ref(6, 1), number(42.5));
  */
-export func setCellAt(s as Sheet, at as Ref, v as Value) {
+export func setCellAt(s as Sheet, at as Ref, v as Value) as Sheet {
     def key as string init cellRef($at);
     def cells as map of string to Value init $s.cells;
     if (isEmpty($v)) {
@@ -454,7 +454,7 @@ export func setCellAt(s as Sheet, at as Ref, v as Value) {
  * @example
  *   styleAt($s, "B7");
  */
-export func styleAt(s as Sheet, at as string) {
+export func styleAt(s as Sheet, at as string) as Style {
     return styleAtRef($s, parseRef($at));
 }
 
@@ -467,7 +467,7 @@ export func styleAt(s as Sheet, at as string) {
  * @example
  *   styleAtRef($s, ref(6, 1));
  */
-export func styleAtRef(s as Sheet, at as Ref) {
+export func styleAtRef(s as Sheet, at as Ref) as Style {
     def key as string init cellRef($at);
     if (not maps.has($s.cellStyles, $key)) {
         return style();
@@ -497,7 +497,7 @@ export func styleAtRef(s as Sheet, at as Ref) {
  * @example
  *   $s = setStyle($s, "A1", withBold(style(), true));
  */
-export func setStyle(s as Sheet, at as string, st as Style) {
+export func setStyle(s as Sheet, at as string, st as Style) as Sheet {
     return setStyleAt($s, parseRef($at), $st);
 }
 
@@ -511,7 +511,7 @@ export func setStyle(s as Sheet, at as string, st as Style) {
  * @example
  *   $s = setStyleAt($s, ref(0, 0), withBold(style(), true));
  */
-export func setStyleAt(s as Sheet, at as Ref, st as Style) {
+export func setStyleAt(s as Sheet, at as Ref, st as Style) as Sheet {
     checkRowCol($at.row, $at.col);
     def key as string init cellRef($at);
     def indices as map of string to int init $s.cellStyles;
@@ -546,7 +546,7 @@ export func setStyleAt(s as Sheet, at as Ref, st as Style) {
  * @example
  *   $s = setAreaStyle($s, "A1:C1", withBold(style(), true));
  */
-export func setAreaStyle(s as Sheet, ref as string, st as Style) {
+export func setAreaStyle(s as Sheet, ref as string, st as Style) as Sheet {
     def box as Area init parseArea($ref);
     if (isPlain($st)) {
         return sheetWith($s, $s.cells, withoutArea($s.cellStyles, $box), $s.styles, NO_REACH);
@@ -657,7 +657,7 @@ func sheetWith(
  * @example
  *   $s = clearCell($s, "B7");
  */
-export func clearCell(s as Sheet, at as string) {
+export func clearCell(s as Sheet, at as string) as Sheet {
     return setCell($s, $at, Value.Empty);
 }
 
@@ -674,7 +674,7 @@ export func clearCell(s as Sheet, at as string) {
  * @example
  *   $s = setColumnWidth($s, "B", 24.0);
  */
-export func setColumnWidth(s as Sheet, column as string, width as float) {
+export func setColumnWidth(s as Sheet, column as string, width as float) as Sheet {
     def key as string init columnName(columnIndex($column));
     if ($width < 0.0 or $width > MAX_COLUMN_WIDTH) {
         fail("a column width must be from 0 to " + convert.toString(MAX_COLUMN_WIDTH) +
@@ -701,7 +701,7 @@ export func setColumnWidth(s as Sheet, column as string, width as float) {
  * @example
  *   columnWidth($s, "B");   # 24.0
  */
-export func columnWidth(s as Sheet, column as string) {
+export func columnWidth(s as Sheet, column as string) as float {
     def key as string init columnName(columnIndex($column));
     if (not maps.has($s.layout.columnWidths, $key)) {
         return 0.0;
@@ -720,7 +720,7 @@ export func columnWidth(s as Sheet, column as string) {
  * @example
  *   $s = freezePanes($s, 1, 0);   # keep the header row in view
  */
-export func freezePanes(s as Sheet, rows as int, columns as int) {
+export func freezePanes(s as Sheet, rows as int, columns as int) as Sheet {
     checkRowCol($rows, $columns);
     def layout as SheetLayout init $s.layout;
     $layout.frozenRows = $rows;
@@ -772,7 +772,7 @@ func widenedColumns(layout as SheetLayout) {
  * @example
  *   cellCount($s);
  */
-export func cellCount(s as Sheet) {
+export func cellCount(s as Sheet) as int {
     return len($s.cells);
 }
 
@@ -784,7 +784,7 @@ export func cellCount(s as Sheet) {
  * @example
  *   areaRef(extent($s));   # "A1:C4"
  */
-export func extent(s as Sheet) {
+export func extent(s as Sheet) as Area {
     if ($s.rowCount == 0 or $s.colCount == 0) {
         return Area{from: Ref{row: 0, col: 0}, to2: Ref{row: 0, col: 0}};
     }
@@ -807,7 +807,7 @@ export func extent(s as Sheet) {
  * @example
  *   row($s, 0);
  */
-export func row(s as Sheet, row as int) {
+export func row(s as Sheet, row as int) as list of Value {
     def out as list of Value init [];
     for (def c in 0..$s.colCount) {
         $out[] = cellAt($s, Ref{row: $row, col: $c});
@@ -830,7 +830,7 @@ export func row(s as Sheet, row as int) {
  * @example
  *   for (def r in rows($s)) { process($r); }
  */
-export func rows(s as Sheet) {
+export func rows(s as Sheet) as list of list of Value {
     # The column names are spelled once and each row number once per row:
     # going through cellAt built every reference from scratch.
     def columns as list of string init columnNames($s.colCount);
@@ -865,7 +865,7 @@ export func rows(s as Sheet) {
  * @example
  *   for (def r in valuesIn($s, "A1:C7")) { process($r); }
  */
-export func valuesIn(s as Sheet, ref as string) {
+export func valuesIn(s as Sheet, ref as string) as list of list of Value {
     def box as Area init parseArea($ref);
     def out as list of list of Value init [];
     for (def r in $box.from.row..($box.to2.row + 1)) {
@@ -897,7 +897,7 @@ export func valuesIn(s as Sheet, ref as string) {
  * @example
  *   $s = setRow($s, 0, [text("Name"), text("Qty")]);
  */
-export func setRow(s as Sheet, row as int, values as list of Value) {
+export func setRow(s as Sheet, row as int, values as list of Value) as Sheet {
     checkRowCol($row, 0);
     def cells as map of string to Value init $s.cells;
     def rowCount as int init $s.rowCount;
@@ -951,7 +951,7 @@ export func setRow(s as Sheet, row as int, values as list of Value) {
  *       [text("Widget"), integer(4)]
  *   ]);
  */
-export func sheetOf(name as string, lines as list of list of Value) {
+export func sheetOf(name as string, lines as list of list of Value) as Sheet {
     checkSheetName($name);
     def cells as map of string to Value init {};
     def rowCount as int init 0;
@@ -997,7 +997,7 @@ export func sheetOf(name as string, lines as list of list of Value) {
  * @example
  *   $s = addRow($s, [text("Gadget"), integer(2)]);
  */
-export func addRow(s as Sheet, values as list of Value) {
+export func addRow(s as Sheet, values as list of Value) as Sheet {
     return setRow($s, $s.rowCount, $values);
 }
 
@@ -1018,7 +1018,7 @@ export func addRow(s as Sheet, values as list of Value) {
  * @example
  *   sheetByName($wb, "Q3");
  */
-export func sheetByName(wb as Workbook, name as string) {
+export func sheetByName(wb as Workbook, name as string) as Sheet {
     for (def i in 0..len($wb.sheets)) {
         if ($wb.sheets[$i].name == $name) {
             return $wb.sheets[$i];
@@ -1055,7 +1055,7 @@ func sheetNameList(wb as Workbook) {
  * @example
  *   hasSheet($wb, "Q3");
  */
-export func hasSheet(wb as Workbook, name as string) {
+export func hasSheet(wb as Workbook, name as string) as bool {
     for (def i in 0..len($wb.sheets)) {
         if ($wb.sheets[$i].name == $name) {
             return true;
@@ -1072,7 +1072,7 @@ export func hasSheet(wb as Workbook, name as string) {
  * @example
  *   sheetNames($wb);   # ["Sheet1", "Second Sheet"]
  */
-export func sheetNames(wb as Workbook) {
+export func sheetNames(wb as Workbook) as list of string {
     def out as list of string init [];
     for (def i in 0..len($wb.sheets)) {
         $out[] = $wb.sheets[$i].name;
@@ -1094,7 +1094,7 @@ export func sheetNames(wb as Workbook) {
  * @example
  *   $wb = putSheet($wb, $s);
  */
-export func putSheet(wb as Workbook, s as Sheet) {
+export func putSheet(wb as Workbook, s as Sheet) as Workbook {
     # One copy of the sheet list: copying the workbook first and then its
     # sheet list copied every sheet twice.
     def sheets as list of Sheet init $wb.sheets;
@@ -1122,7 +1122,7 @@ export func putSheet(wb as Workbook, s as Sheet) {
  * @example
  *   $wb = addSheet($wb, newSheet("Q4"));
  */
-export func addSheet(wb as Workbook, s as Sheet) {
+export func addSheet(wb as Workbook, s as Sheet) as Workbook {
     if (hasSheet($wb, $s.name)) {
         fail("the workbook already has a sheet named " + quoted($s.name));
     }
@@ -1141,7 +1141,7 @@ export func addSheet(wb as Workbook, s as Sheet) {
  * @example
  *   $wb = removeSheet($wb, "Scratch");
  */
-export func removeSheet(wb as Workbook, name as string) {
+export func removeSheet(wb as Workbook, name as string) as Workbook {
     if (not hasSheet($wb, $name)) {
         fail("the workbook has no sheet named " + quoted($name));
     }
@@ -1169,7 +1169,7 @@ export func removeSheet(wb as Workbook, name as string) {
  * @example
  *   $wb = renameSheet($wb, "Sheet1", "Q3");
  */
-export func renameSheet(wb as Workbook, from as string, to2 as string) {
+export func renameSheet(wb as Workbook, from as string, to2 as string) as Workbook {
     if (not hasSheet($wb, $from)) {
         fail("the workbook has no sheet named " + quoted($from));
     }

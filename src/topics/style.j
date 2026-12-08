@@ -89,7 +89,7 @@ export def struct Style {
  * @example
  *   def st as Style init style();
  */
-export func style() {
+export func style() as Style {
     return Style{
         bold: false,
         italic: false,
@@ -117,7 +117,7 @@ export func style() {
  * @example
  *   isPlain(style());   # true
  */
-export func isPlain(st as Style) {
+export func isPlain(st as Style) as bool {
     return $st == style();
 }
 
@@ -130,7 +130,7 @@ export func isPlain(st as Style) {
  * @example
  *   $st = withBold(style(), true);
  */
-export func withBold(st as Style, on as bool) {
+export func withBold(st as Style, on as bool) as Style {
     def out as Style init $st;
     $out.bold = $on;
     return $out;
@@ -145,7 +145,7 @@ export func withBold(st as Style, on as bool) {
  * @example
  *   $st = withItalic($st, true);
  */
-export func withItalic(st as Style, on as bool) {
+export func withItalic(st as Style, on as bool) as Style {
     def out as Style init $st;
     $out.italic = $on;
     return $out;
@@ -160,7 +160,7 @@ export func withItalic(st as Style, on as bool) {
  * @example
  *   $st = withUnderline($st, true);
  */
-export func withUnderline(st as Style, on as bool) {
+export func withUnderline(st as Style, on as bool) as Style {
     def out as Style init $st;
     $out.underline = $on;
     return $out;
@@ -180,7 +180,7 @@ export func withUnderline(st as Style, on as bool) {
  * @example
  *   $st = withFont($st, "Calibri", 11.0);
  */
-export func withFont(st as Style, name as string, size as float) {
+export func withFont(st as Style, name as string, size as float) as Style {
     if ($size < 0.0 or $size > 4000.0) {
         fail("font size " + convert.toString($size) +
             " is outside the 0 to 4000 points a spreadsheet accepts");
@@ -201,7 +201,7 @@ export func withFont(st as Style, name as string, size as float) {
  * @example
  *   $st = withColour($st, "CC0000");
  */
-export func withColour(st as Style, rgb as string) {
+export func withColour(st as Style, rgb as string) as Style {
     def out as Style init $st;
     $out.colour = checkedColour($rgb, "text colour");
     return $out;
@@ -217,7 +217,7 @@ export func withColour(st as Style, rgb as string) {
  * @example
  *   $st = withBackground($st, "FFF2CC");
  */
-export func withBackground(st as Style, rgb as string) {
+export func withBackground(st as Style, rgb as string) as Style {
     def out as Style init $st;
     $out.background = checkedColour($rgb, "background colour");
     return $out;
@@ -264,7 +264,7 @@ func checkedColour(rgb as string, what as string) {
  * @example
  *   $st = withAlign($st, Align.Centre);
  */
-export func withAlign(st as Style, how as Align) {
+export func withAlign(st as Style, how as Align) as Style {
     def out as Style init $st;
     $out.align = $how;
     return $out;
@@ -279,7 +279,7 @@ export func withAlign(st as Style, how as Align) {
  * @example
  *   $st = withVerticalAlign($st, VAlign.Middle);
  */
-export func withVerticalAlign(st as Style, how as VAlign) {
+export func withVerticalAlign(st as Style, how as VAlign) as Style {
     def out as Style init $st;
     $out.valign = $how;
     return $out;
@@ -294,7 +294,7 @@ export func withVerticalAlign(st as Style, how as VAlign) {
  * @example
  *   $st = withWrap($st, true);
  */
-export func withWrap(st as Style, on as bool) {
+export func withWrap(st as Style, on as bool) as Style {
     def out as Style init $st;
     $out.wrap = $on;
     return $out;
@@ -313,7 +313,7 @@ export func withWrap(st as Style, on as bool) {
  * @example
  *   $st = withBorder($st, BorderStyle.Thin);
  */
-export func withBorder(st as Style, weight as BorderStyle) {
+export func withBorder(st as Style, weight as BorderStyle) as Style {
     def out as Style init $st;
     $out.border = $weight;
     return $out;
@@ -337,7 +337,7 @@ export func withBorder(st as Style, weight as BorderStyle) {
  *   $st = withFormat($st, "#,##0.00");
  *   $st = withFormat($st, "yyyy-mm-dd");
  */
-export func withFormat(st as Style, code as string) {
+export func withFormat(st as Style, code as string) as Style {
     def out as Style init $st;
     $out.format = normalisedFormat($code);
     return $out;
@@ -377,7 +377,7 @@ func normalisedFormat(code as string) {
  * @example
  *   isDateFormat(withFormat(style(), "yyyy-mm-dd"));   # true
  */
-export func isDateFormat(st as Style) {
+export func isDateFormat(st as Style) as bool {
     if ($st.format == "") {
         return false;
     }

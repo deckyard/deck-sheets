@@ -31,7 +31,7 @@ def enum Piece {
  *   toA1Formula("[.B3]*[.C2]");         # "B3*C2"
  *   toA1Formula("SUM([.A1:.A5])");      # "SUM(A1:A5)"
  */
-export func toA1Formula(source as string) {
+export func toA1Formula(source as string) as string {
     def out as list of string init [];
     def pieces as list of Piece init tokenizeOpenFormula(strings.chars($source));
     for (def piece in $pieces) {
@@ -55,7 +55,7 @@ export func toA1Formula(source as string) {
  *   toOpenFormula("B3*C2");        # "[.B3]*[.C2]"
  *   toOpenFormula("SUM(A1:A5)");   # "SUM([.A1:.A5])"
  */
-export func toOpenFormula(source as string) {
+export func toOpenFormula(source as string) as string {
     def out as list of string init [];
     def pieces as list of Piece init tokenizeA1(strings.chars($source));
     for (def piece in $pieces) {

@@ -65,7 +65,7 @@ export def const ERR_CIRCULAR as string init "#REF!";
  * @example
  *   tokenize("1+SUM(A1:A5)");
  */
-export func tokenize(source as string) {
+export func tokenize(source as string) as list of Token {
     def chars as list of string init strings.chars($source);
     def out as list of Token init [];
     def i as int init 0;

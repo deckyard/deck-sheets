@@ -37,7 +37,7 @@ export def const MAX_EXPORT_ROWS as int init 100000;
  * @example
  *   fs.writeString("out.html", toHtml(sheetByName($wb, "Q3")));
  */
-export func toHtml(s as Sheet) {
+export func toHtml(s as Sheet) as string {
     checkExportSize($s);
     def parts as list of string init [];
     $parts[] = "<table>";
@@ -61,7 +61,7 @@ export func toHtml(s as Sheet) {
  * @example
  *   fs.writeString("book.html", workbookToHtml($wb));
  */
-export func workbookToHtml(wb as Workbook) {
+export func workbookToHtml(wb as Workbook) as string {
     def parts as list of string init [];
     for (def s in $wb.sheets) {
         $parts[] = "<h2>" + xmlEscape($s.name) + "</h2>";
@@ -83,7 +83,7 @@ export func workbookToHtml(wb as Workbook) {
  * @example
  *   fs.writeString("q3.html", toHtmlDocument($s, "Q3 revenue"));
  */
-export func toHtmlDocument(s as Sheet, title as string) {
+export func toHtmlDocument(s as Sheet, title as string) as string {
     def heading as string init $title;
     if ($heading == "") {
         $heading = $s.name;
@@ -259,7 +259,7 @@ func htmlBorder(weight as BorderStyle) {
  * @example
  *   for (def r in toRecords($s)) { insert($r["Region"], $r["Revenue"]); }
  */
-export func toRecords(s as Sheet) {
+export func toRecords(s as Sheet) as list of map of string to string {
     checkExportSize($s);
     def lines as list of list of Value init rows($s);
     if (len($lines) == 0) {
@@ -316,7 +316,7 @@ func recordKeys(header as list of Value) {
  * @example
  *   fs.writeString("rows.json", toJson($s));
  */
-export func toJson(s as Sheet) {
+export func toJson(s as Sheet) as string {
     return json.encodePretty(toRecords($s));
 }
 
@@ -331,7 +331,7 @@ export func toJson(s as Sheet) {
  * @example
  *   fs.writeString("rows.jsonl", toJsonLines($s));
  */
-export func toJsonLines(s as Sheet) {
+export func toJsonLines(s as Sheet) as string {
     def parts as list of string init [];
     for (def record in toRecords($s)) {
         $parts[] = json.encode($record);
@@ -360,7 +360,7 @@ export func toJsonLines(s as Sheet) {
  * @example
  *   fs.writeBytes("q3.pdf", toPdf($s, a4()));
  */
-export func toPdf(s as Sheet, size as PageSize) {
+export func toPdf(s as Sheet, size as PageSize) as bytes {
     checkExportSize($s);
     def lines as list of list of Value init rows($s);
     def widths as list of float init columnWidths($s, $lines, $size);
@@ -402,7 +402,7 @@ export def struct PageSize {
  * @example
  *   toPdf($s, a4());
  */
-export func a4() {
+export func a4() as PageSize {
     return PageSize{width: 595, height: 842, margin: 40, fontSize: 9};
 }
 
@@ -413,7 +413,7 @@ export func a4() {
  * @example
  *   toPdf($s, a4Landscape());
  */
-export func a4Landscape() {
+export func a4Landscape() as PageSize {
     return PageSize{width: 842, height: 595, margin: 40, fontSize: 9};
 }
 
@@ -424,7 +424,7 @@ export func a4Landscape() {
  * @example
  *   toPdf($s, letter());
  */
-export func letter() {
+export func letter() as PageSize {
     return PageSize{width: 612, height: 792, margin: 40, fontSize: 9};
 }
 

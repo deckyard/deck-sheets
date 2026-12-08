@@ -48,7 +48,7 @@ def const MAX_BLOCK_CELLS as int init 65536;
  * @example
  *   def wb as Workbook init readOds(fs.readBytes("sales.ods"));
  */
-export func readOds(raw as bytes) {
+export func readOds(raw as bytes) as Workbook {
     def parts as map of string to bytes init unzip($raw);
     checkOdsMimetype($parts);
     if (not maps.has($parts, "content.xml")) {
@@ -240,7 +240,7 @@ func checkOdsMimetype(parts as map of string to bytes) {
  * @example
  *   def wb as Workbook init readOdsContent($bytes);
  */
-export func readOdsContent(content as bytes) {
+export func readOdsContent(content as bytes) as Workbook {
     return readOdsDocument($content, {});
 }
 
@@ -1437,7 +1437,7 @@ func repeatedSpaces(src as bytes, element as Node) {
  * @example
  *   odsFormulaSource("of:=[.B3]*[.C2]");   # "B3*C2"
  */
-export func odsFormulaSource(raw as string) {
+export func odsFormulaSource(raw as string) as string {
     def body as string init strings.trim($raw);
     def colon as int init strings.indexOf($body, ":");
     def equals as int init strings.indexOf($body, "=");

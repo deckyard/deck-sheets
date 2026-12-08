@@ -24,7 +24,7 @@ def const XLSX_WORKBOOK_RELS as string init "xl/_rels/workbook.xml.rels";
  * @example
  *   def wb as Workbook init readXlsx(fs.readBytes("sales.xlsx"));
  */
-export func readXlsx(raw as bytes) {
+export func readXlsx(raw as bytes) as Workbook {
     def parts as map of string to bytes init unzip($raw);
     if (not maps.has($parts, XLSX_WORKBOOK)) {
         fail("the container has no " + quoted(XLSX_WORKBOOK) +

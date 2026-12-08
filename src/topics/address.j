@@ -77,7 +77,7 @@ export def struct Area {
  * @example
  *   ref(0, 0);   # A1
  */
-export func ref(row as int, col as int) {
+export func ref(row as int, col as int) as Ref {
     checkRowCol($row, $col);
     return Ref{row: $row, col: $col};
 }
@@ -116,7 +116,7 @@ func checkRowCol(row as int, col as int) {
  *   columnName(25);   # "Z"
  *   columnName(26);   # "AA"
  */
-export func columnName(col as int) {
+export func columnName(col as int) as string {
     checkRowCol(0, $col);
     def name as string init "";
     def n as int init $col;
@@ -144,7 +144,7 @@ export func columnName(col as int) {
  *   columnIndex("A");    # 0
  *   columnIndex("AA");   # 26
  */
-export func columnIndex(name as string) {
+export func columnIndex(name as string) as int {
     if ($name == "") {
         fail("a column name cannot be empty");
     }
@@ -182,7 +182,7 @@ export func columnIndex(name as string) {
  *   cellRef(ref(0, 0));   # "A1"
  *   cellRef(ref(6, 1));   # "B7"
  */
-export func cellRef(at as Ref) {
+export func cellRef(at as Ref) as string {
     return columnName($at.col) + convert.toString($at.row + 1);
 }
 
@@ -215,7 +215,7 @@ func columnNames(count as int) {
  *   parseRef("B7");     # row 6, column 1
  *   parseRef("$B$7");   # the same
  */
-export func parseRef(text as string) {
+export func parseRef(text as string) as Ref {
     # The common shape in one native match: a reader decodes a reference for
     # every cell, and the walk below costs about 20 us a call. Anything else,
     # every malformed reference included, takes the walk and its messages.
@@ -272,7 +272,7 @@ export func parseRef(text as string) {
  * @example
  *   area(ref(0, 0), ref(6, 2));   # A1:C7
  */
-export func area(a as Ref, b as Ref) {
+export func area(a as Ref, b as Ref) as Area {
     return Area{
         from: Ref{row: math.min($a.row, $b.row), col: math.min($a.col, $b.col)},
         to2: Ref{row: math.max($a.row, $b.row), col: math.max($a.col, $b.col)}
@@ -290,7 +290,7 @@ export func area(a as Ref, b as Ref) {
  * @example
  *   areaRef(area(ref(0, 0), ref(6, 2)));   # "A1:C7"
  */
-export func areaRef(box as Area) {
+export func areaRef(box as Area) as string {
     def start as string init cellRef($box.from);
     if ($box.from.row == $box.to2.row and $box.from.col == $box.to2.col) {
         return $start;
@@ -308,7 +308,7 @@ export func areaRef(box as Area) {
  *   parseArea("A1:C7");
  *   parseArea("B2");      # the one-cell area at B2
  */
-export func parseArea(text as string) {
+export func parseArea(text as string) as Area {
     def colon as int init strings.indexOf($text, ":");
     if ($colon < 0) {
         def one as Ref init parseRef($text);
@@ -327,7 +327,7 @@ export func parseArea(text as string) {
  * @example
  *   areaSize(parseArea("A1:C7"));   # 21
  */
-export func areaSize(box as Area) {
+export func areaSize(box as Area) as int {
     return ($box.to2.row - $box.from.row + 1) * ($box.to2.col - $box.from.col + 1);
 }
 
@@ -340,7 +340,7 @@ export func areaSize(box as Area) {
  * @example
  *   areaContains(parseArea("A1:C7"), parseRef("B2"));   # true
  */
-export func areaContains(box as Area, at as Ref) {
+export func areaContains(box as Area, at as Ref) as bool {
     return $at.row >= $box.from.row and $at.row <= $box.to2.row and
         $at.col >= $box.from.col and $at.col <= $box.to2.col;
 }
@@ -360,7 +360,7 @@ export func areaContains(box as Area, at as Ref) {
  *   splitSheetRef("'Second Sheet'!A1"); # ["Second Sheet", "A1"]
  *   splitSheetRef("A1");                # ["", "A1"]
  */
-export func splitSheetRef(text as string) {
+export func splitSheetRef(text as string) as list of string {
     def out as list of string init [];
     if (len($text) > 0 and $text[..1] == "'") {
         def closing as int init closingSheetQuote($text);
@@ -418,7 +418,7 @@ func closingSheetQuote(text as string) {
  *   sheetRef("Sheet1", "A1");         # "Sheet1!A1"
  *   sheetRef("Second Sheet", "A1");   # "'Second Sheet'!A1"
  */
-export func sheetRef(sheetName as string, cell as string) {
+export func sheetRef(sheetName as string, cell as string) as string {
     if ($sheetName == "") {
         return $cell;
     }

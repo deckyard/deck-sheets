@@ -76,7 +76,7 @@ def const ROW_WINDOW as int init 65536;
  * @example
  *   def r as RowReader init openRows("huge.xlsx", "Sheet1");
  */
-export func openRows(filePath as string, sheetName as string) {
+export func openRows(filePath as string, sheetName as string) as RowReader {
     if (not fs.exists($filePath)) {
         fail("no such file: " + quoted($filePath));
     }
@@ -94,7 +94,7 @@ export func openRows(filePath as string, sheetName as string) {
  * @example
  *   def r as RowReader init openRowsFromBytes($bytes, Format.Ods, "");
  */
-export func openRowsFromBytes(raw as bytes, kind as Format, sheetName as string) {
+export func openRowsFromBytes(raw as bytes, kind as Format, sheetName as string) as RowReader {
     match ($kind) {
         when Ods { return openOdsRows($raw, $sheetName); }
         when Xlsx { return openXlsxRows($raw, $sheetName); }
@@ -362,7 +362,7 @@ func pickSheetEntry(entries as list of SheetEntry, sheetName as string) {
  * @example
  *   while (hasRow($r)) { $r = nextRow($r); }
  */
-export func hasRow(r as RowReader) {
+export func hasRow(r as RowReader) as bool {
     if (not $r.more) {
         return false;
     }
@@ -448,7 +448,7 @@ func isRowElement(node as Node) {
  *   $r = nextRow($r);
  *   def values as list of Value init rowValues($r);
  */
-export func nextRow(r as RowReader) {
+export func nextRow(r as RowReader) as RowReader {
     def rowNode as Node init peekRow($r);
     while (len($r.rest) > 0 and not isWholeRow($rowNode)) {
         $r = widen($r);
@@ -728,7 +728,7 @@ func trimTrailingEmpty(values as list of Value) {
  * @example
  *   def values as list of Value init rowValues($r);
  */
-export func rowValues(r as RowReader) {
+export func rowValues(r as RowReader) as list of Value {
     return $r.values;
 }
 
@@ -744,7 +744,7 @@ export func rowValues(r as RowReader) {
  * @example
  *   io.printf("row %d\n", rowNumber($r));
  */
-export func rowNumber(r as RowReader) {
+export func rowNumber(r as RowReader) as int {
     return $r.rowIndex + 1;
 }
 
@@ -759,7 +759,7 @@ export func rowNumber(r as RowReader) {
  * @example
  *   def fields as list of string init rowStrings($r);
  */
-export func rowStrings(r as RowReader) {
+export func rowStrings(r as RowReader) as list of string {
     def out as list of string init [];
     for (def v in $r.values) {
         $out[] = asString($v);
