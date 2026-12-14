@@ -322,9 +322,9 @@ func testReadXlsxRefusesWhatIsNotAWorkbook() {
 }
 
 func testAnOffGridRowNumberIsDroppedNotBelieved() {
-    # A file may claim any row number. Believing r="999999999999" made it the
-    # sheet's extent, after which any caller walking the sheet looped about a
-    # trillion times - a denial of service out of a 657-byte file.
+    # A file may claim any row number. Believing r="999999999999" would make it
+    # the sheet's extent, after which any caller walking the sheet loops about
+    # a trillion times - a denial of service out of a 657-byte file.
     def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"999999999999\"><c r=\"A999999999999\"><v>1</v></c></row>" +
         "<row r=\"1\"><c r=\"A1\"><v>7</v></c></row>"));
     def s as Sheet init sheetByName($wb, "Sheet1");

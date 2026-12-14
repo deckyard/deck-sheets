@@ -41,9 +41,9 @@ func testAWrittenXlsxCarriesTheRequiredParts() {
 }
 
 func testAnEmptyTextIsNotTheFirstSharedString() {
-    # "" used to be left out of the shared table and its cell pointed at
-    # entry 0, so it showed the first string of the workbook. Read back, an
-    # empty text is an empty cell, as in every format.
+    # "" left out of the shared table with its cell pointing at entry 0 would
+    # show the first string of the workbook. Read back, an empty text is an
+    # empty cell, as in every format.
     def s as Sheet init sheetOf("S", [[text("Header")], [text("")]]);
     def back as Workbook init readXlsx(writeXlsx(addSheet(newWorkbook(), $s)));
     testing.assertEqual(cellAt(sheetByName($back, "S"), Ref{row: 1, col: 0}), empty());

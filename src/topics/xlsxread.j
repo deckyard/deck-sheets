@@ -411,10 +411,8 @@ func readXlsxXf(
         $out.format = normalisedFormat($codes[$numFmtId]);
     } else {
         # The first fifty ids are implicit: the file says `numFmtId="14"` and
-        # nothing else, so the code has to come from the built-in table. This
-        # used to recognise only the date ids, and wrote `yyyy-mm-dd` for all
-        # of them - so `h:mm AM/PM` arrived as a date, and every non-date
-        # built-in such as `0%` arrived with no format at all.
+        # nothing else, so the code has to come from the built-in table: the
+        # time ids (`h:mm AM/PM`) and non-date ones (`0%`) as well as the dates.
         $out.format = normalisedFormat(builtinFormat(builtinIdOf($numFmtId)));
     }
     def alignment as Node init childNamed($src, $xf, "alignment");

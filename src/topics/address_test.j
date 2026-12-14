@@ -251,10 +251,10 @@ func failOnARefWithAnOverlongRow() {
 }
 
 func testAnOverlongReferenceStaysInTheDecksErrorContract() {
-    # These used to overflow int64 during the base-26 accumulation, which
+    # These would overflow int64 during the base-26 accumulation, which
     # Jennifer raises as kind "runtime" - escaping this deck's contract, so a
     # caller matching on kind == "sheets" would mis-handle a merely malformed
-    # reference. Bounded before the arithmetic now.
+    # reference. They are bounded before the arithmetic.
     testing.assertThrows("failOnAnOverlongColumnName", ERROR_KIND);
     testing.assertThrows("failOnARefWithAnOverlongColumn", ERROR_KIND);
     testing.assertThrows("failOnARefWithAnOverlongRow", ERROR_KIND);

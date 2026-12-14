@@ -5,9 +5,9 @@
 # sheets - the element scanner the XML codecs walk a document with.
 # Spliced into sheets.j via include - not a standalone module.
 #
-# Started life in @deckyard/geo, which solved the same problem for GPX and KML,
-# and is now this deck's own: the tuning below is for the shapes a workbook
-# has, and the two copies are free to diverge. Needs fail, localName and
+# A sibling of @deckyard/geo's scanner for GPX and KML, owned by this deck:
+# the tuning below is for the shapes a workbook has, and the two copies are
+# free to diverge. Needs fail, localName and
 # xmlUnescape from core.j.
 
 /**

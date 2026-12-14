@@ -304,8 +304,7 @@ func fnSubstitute(flat as list of Value) {
  * The second argument chooses where the week starts, numbered as both
  * reference applications do: type 1 (the default) counts from Sunday as 1,
  * type 2 from Monday as 1, type 3 from Monday as 0, and types 11 to 17 from
- * Monday through Sunday as 1. The oracle caught an earlier version ignoring
- * the argument.
+ * Monday through Sunday as 1.
  *
  * @param flat {list of Value} the flattened arguments
  * @return {Value} the day number, or an error
@@ -591,8 +590,8 @@ func fnToday() {
  *
  * Spreadsheet dates are local wall-clock values, so this encodes the local
  * time the way `fnToday` encodes the local date (as if it were UTC). Using
- * the real UTC instant instead made `NOW()` earlier than `TODAY()` between
- * local midnight and the UTC date change.
+ * the real UTC instant instead would make `NOW()` earlier than `TODAY()`
+ * between local midnight and the UTC date change.
  *
  * @return {Value} the local date and time
  */

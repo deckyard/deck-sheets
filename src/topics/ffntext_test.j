@@ -156,8 +156,7 @@ func testDateArithmetic() {
 
 func testEdateClampsToTheEndOfTheMonth() {
     # One month after 31 January is 28 February, not 3 March: the day is
-    # clamped, not rolled. Both applications agree, and rolling it over was
-    # the bug the oracle caught.
+    # clamped, not rolled. Both applications agree.
     assertFn("EDATE(DATE(2026,1,31),1)", "2026-02-28");
     assertFn("EDATE(DATE(2026,1,31),13)", "2027-02-28");
     assertFn("EDATE(DATE(2024,1,31),1)", "2024-02-29");

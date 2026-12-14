@@ -66,8 +66,7 @@ func testTheDocumentDeclaresItsVersion() {
 func testTheSheetNameIndexMatchesTheSheets() {
     # Gnumeric cross-checks the index against the sheets and refuses the file
     # when they disagree: "inconsistent SheetNameIndex element". LibreOffice
-    # does not mind, which is why this was missed until the reference
-    # implementation was asked.
+    # does not mind, so only Gnumeric itself shows a mismatch.
     def doc as string init encoding.decode("utf-8", writeGnumericXml(fixtureWorkbook()));
     testing.assertTrue(strings.contains($doc, "<gnm:SheetNameIndex>"));
     for (def name in sheetNames(fixtureWorkbook())) {

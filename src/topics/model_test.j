@@ -454,8 +454,7 @@ func failOnSetRowPastTheGrid() {
 }
 
 func testSetRowRefusesARowOffTheGrid() {
-    # Before, an off-grid row reached the map through setCellAt's own check;
-    # setRow now checks up front so it cannot write a key it would refuse.
+    # setRow checks up front so it cannot write a key it would refuse.
     testing.assertThrows("failOnSetRowPastTheGrid", ERROR_KIND);
 }
 

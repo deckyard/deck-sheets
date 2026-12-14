@@ -323,8 +323,8 @@ export func writeGnumericXml(wb as Workbook) {
     $parts[] = GNM_VERSION;
     # Gnumeric cross-checks this index against the sheets that follow and
     # refuses the file when they disagree ("inconsistent SheetNameIndex
-    # element"). LibreOffice's importer does not mind, which is exactly why
-    # this was missed until the reference implementation was asked.
+    # element"). LibreOffice's importer does not mind, so only Gnumeric
+    # itself shows a mismatch.
     $parts[] = tagOpen("gnm:SheetNameIndex");
     for (def s in $wb.sheets) {
         $parts[] = tagTextWith(

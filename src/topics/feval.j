@@ -426,9 +426,9 @@ export def const MAX_RESOLVED_CELLS as int init 500000;
  *   (`A2` is `A1+A1`) costs 2^n evaluations, so depth 16 measured 15.9 s and
  *   depth 20 did not finish. Here each cell is computed once.
  *
- *   it recursed as deep as the chain. A running total - `B3` is `B2+A3` -
+ *   it recurses as deep as the chain. A running total - `B3` is `B2+A3` -
  *   is a chain as long as the column, and bounding the recursion to keep the
- *   interpreter alive meant a 100-row running total answered `#REF!`. The
+ *   interpreter alive would make a 100-row running total answer `#REF!`. The
  *   walk below is iterative over an explicit stack, so chain length is
  *   bounded by `MAX_RESOLVED_CELLS` rather than by the stack.
  *

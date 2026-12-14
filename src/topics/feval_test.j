@@ -165,9 +165,9 @@ func testEvaluateDetectsCycles() {
 
 func testEvaluateFollowsALongChain() {
     # 200 cells each pointing at the one below. Bounding the *recursion* to
-    # keep the interpreter alive used to make this `#REF!`, which is a wrong
-    # answer for an ordinary running-total column; resolution is iterative
-    # now, so chain length is bounded by MAX_RESOLVED_CELLS instead.
+    # keep the interpreter alive would make this `#REF!`, which is a wrong
+    # answer for an ordinary running-total column; resolution is iterative,
+    # so chain length is bounded by MAX_RESOLVED_CELLS instead.
     def lines as list of list of Value init [];
     for (def i in 0..200) {
         $lines[] = [formula("A" + convert.toString($i + 2), "")];
@@ -180,7 +180,7 @@ func testEvaluateFollowsALongChain() {
 func testEvaluateComputesAFanOutOnce() {
     # Each cell references the one above it twice. Re-evaluating per
     # reference costs 2^n, so depth 16 measured 15.9 s and depth 20 did not
-    # finish; each cell is computed once now.
+    # finish; each cell is computed once.
     def lines as list of list of Value init [[integer(2)]];
     for (def i in 1..21) {
         def above as string init "A" + convert.toString($i);

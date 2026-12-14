@@ -111,10 +111,9 @@ func precedenceOf(symbol as string) {
 }
 
 # The token list is threaded as a parameter rather than carried in a struct
-# with the cursor. It used to be a `Parse{tokens, at}`, and rebuilding that
-# struct to advance the cursor copied the whole token list every time - about
-# a third of the cost of parsing a long formula, measured at 25 ms of 80 ms
-# for 200 terms. A parameter is free; a struct field is not. See
+# with the cursor. Rebuilding a `Parse{tokens, at}` to advance the cursor
+# would copy the whole token list every time - about a third of the cost of
+# parsing a long formula, measured at 25 ms of 80 ms for 200 terms. A parameter is free; a struct field is not. See
 # docs/internal/memory.md.
 
 /**

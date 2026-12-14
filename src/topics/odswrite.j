@@ -434,9 +434,9 @@ func odsTextProperties(st as Style) {
  * A number style for a format code.
  *
  * The whole code, as ODF's tree of components - see odsfmt.j, which is where
- * the taking-apart lives. This used to write the decimal places and nothing
- * else, so `$#,##0.00` came back from a round trip as `0.00` and every date
- * format as `yyyy-mm-dd`.
+ * the taking-apart lives. Writing the decimal places alone would bring
+ * `$#,##0.00` back from a round trip as `0.00` and every date format as
+ * `yyyy-mm-dd`.
  *
  * @param name {string} the style name
  * @param code {string} the number format code

@@ -85,11 +85,11 @@ func testWhatTheBuildersWriteParsesBack() {
 }
 
 func testBuildingADocumentIsLinearNotQuadratic() {
-    # The regression this file exists for. The first design wrapped the pieces
-    # in a struct that each builder took and returned, which copies the
-    # accumulated list on every call: 8 000 appends measured 14.8 s that way
-    # against 4 ms appending into a local list. Appending 20 000 pieces here
-    # takes milliseconds, and would take minutes if that design came back.
+    # What this file exists for. Wrapping the pieces in a struct that each
+    # builder takes and returns copies the accumulated list on every call:
+    # 8 000 appends measured 14.8 s that way against 4 ms appending into a
+    # local list. Appending 20 000 pieces here takes milliseconds, and would
+    # take minutes with the struct.
     def started as time.Time init time.now();
     def parts as list of string init [];
     for (def i in 0..20000) {

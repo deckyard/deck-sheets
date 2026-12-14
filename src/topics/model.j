@@ -191,9 +191,8 @@ export func workbookWith(name as string) as Workbook {
  *
  * A per-element cap bounds how far one run can be amplified, but not how many
  * runs a file carries, so a hostile file can still ask for more cells than
- * fit in memory. The model costs roughly 9 KB a cell read from an xlsx on
- * Jennifer 0.27.0 and about 1.8 KB from 0.28.0 on, so this is the point
- * past which a whole-sheet read would be the wrong tool anyway: it fails with
+ * fit in memory. The model costs about 1.8 KB a cell read from an xlsx, so
+ * this is the point past which a whole-sheet read would be the wrong tool anyway: it fails with
  * a message pointing at the streaming reader rather than being killed by the
  * kernel with nothing said.
  *
@@ -616,8 +615,8 @@ def const NO_REACH as Ref init Ref{row: -1, col: -1};
  * A sheet with new cell and style tables, its extent grown to cover a cell.
  *
  * Every changing function builds its result here, so a call copies the
- * sheet once: `def out as Sheet init $s` and then a changed table copied the
- * changed part twice. A field read into a literal is still deep-copied (the
+ * sheet once: `def out as Sheet init $s` and then a changed table would copy
+ * the changed part twice. A field read into a literal is still deep-copied (the
  * interpreter's M30.2), so the cell map is copied once per call either way.
  *
  * A style can sit on an empty cell, so the extent follows styles as well as

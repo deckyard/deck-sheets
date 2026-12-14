@@ -142,12 +142,12 @@ func testAnUnclosedBracketDoesNotHang() {
 }
 
 func testALongFormulaIsTranslatedInLinearTime() {
-    # The regression this guards. Two separate quadratics lived here: the
-    # tokeniser threaded its growing piece list through a helper, and it read
-    # the source with `strings.substring($s, $i, $i + 1)`, which is
-    # rune-indexed and so walks i runes per character. A 6 KB formula took
-    # 3 802 ms; it now takes about 100 ms, and a 24 KB one scales linearly
-    # rather than to 77 s.
+    # This guards against two quadratics: threading the tokeniser's growing
+    # piece list through a helper, and reading the source with
+    # `strings.substring($s, $i, $i + 1)`, which is rune-indexed and so walks
+    # i runes per character. With them a 6 KB formula took 3 802 ms and a
+    # 24 KB one 77 s; without, the 6 KB one takes about 100 ms and the time
+    # scales linearly.
     def terms as list of string init [];
     for (def i in 0..4000) {
         $terms[] = "A1";
@@ -171,9 +171,9 @@ func testALongFormulaRoundTripsBothWays() {
 }
 
 func testAQualifierScanDoesNotRunToTheEndOfTheFormula() {
-    # `sheetQualifierEnd` used to search the whole remainder for a `!`, which
-    # made every character position cost the document's length. A formula with
-    # no `!` in it at all is the case that exposed it.
+    # `sheetQualifierEnd` searching the whole remainder for a `!` would make
+    # every character position cost the document's length. A formula with no
+    # `!` in it at all is the case that exposes it.
     def terms as list of string init [];
     for (def i in 0..2000) {
         $terms[] = "C1";

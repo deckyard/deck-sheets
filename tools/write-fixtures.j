@@ -81,9 +81,8 @@ for (def ext in [".ods", ".xlsx", ".gnumeric"]) {
 }
 
 # What a converter has to produce, cell for cell. Written per format, since
-# the formats genuinely differ in what they can hold - though all three now
-# agree on this fixture: the Gnumeric codec used to carry no styles, so its
-# date arrived as the bare serial 46297, and it carries them now.
+# the formats genuinely differ in what they can hold - though all three
+# agree on this fixture.
 #
 # The date is matched loosely (see tools/validate-output.sh), because how a
 # date renders is the application's business and its locale's.

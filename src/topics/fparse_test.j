@@ -87,8 +87,7 @@ func testParsePrecedence() {
 
 func testParsePowerIsLeftAssociative() {
     # `2^3^2` is 64 in both LibreOffice and Gnumeric, so the tree leans left -
-    # the opposite of most programming languages. Verified against both before
-    # this was written, because the first implementation had it the other way.
+    # the opposite of most programming languages. Verified against both.
     assertParse("2^3^2", "(^ (^ 2.0 3.0) 2.0)");
 }
 
