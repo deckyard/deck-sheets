@@ -171,12 +171,9 @@ through LibreOffice and Gnumeric.
 ## Dependencies on the interpreter
 
 - Floor `>=0.29.0`: `archive.Entry.stored` for the ODS `mimetype` member.
-- The UTF-8 codecs of `encoding.encode` / `decode` and `strings.replicate`
-  (0.27.0).
-- `binary`'s integer readers for the ZIP structures (0.26.0).
+- The UTF-8 codecs of `encoding.encode` / `decode` and `strings.replicate`.
+- `binary`'s integer readers for the ZIP structures.
 - The bundled `csv` and `pdf` modules, and the `archive` and `compress`
   libraries.
 - Caps as kind `"limit"` (`jennifer`'s M28.54, a reached cap is kind
   "limit", and M28.57, the decks follow the error conventions).
-- Recalculating from a consumer program is about ten times faster on 0.26.0
-  than on 0.25.0 because of fewer copies at the module boundary.

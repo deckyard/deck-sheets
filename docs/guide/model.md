@@ -79,8 +79,7 @@ every column up to the grid's edge one width.
 ## Bulk access
 
 A `Sheet` is a value, so every call across the module boundary copies its
-cell map. Reading 5 000 cells one `cellAt` at a time measured **10.9 s**; the
-same cells through `rows()` took **70 ms**.
+cell map. Reading through `rows()` is far faster than one `cellAt` per cell.
 
 ```jennifer
 for (def line in sheet.rows($s)) { process($line); }      # every row
@@ -92,8 +91,8 @@ def line as list of sheet.Value init sheet.row($s, 0);     # one row
 `cell()` and `cellAt()` are for a few lookups at known references, not loops.
 
 Building has the same cost. Each `setRow` or `addRow` copies the map once, so
-filling a 2 000-row sheet row by row measured 72 s against 0.4 s for
-`sheetOf`, which builds a sheet from a list of rows in one pass. Use `sheetOf`
+filling a sheet row by row is quadratic in its rows, while `sheetOf` builds a
+sheet from a list of rows in one pass. Use `sheetOf`
 for data you already have and `setRow` to change a row of an existing sheet.
 
 For a sheet too large to hold at all, see [Reading large sheets](streaming.md).

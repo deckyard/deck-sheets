@@ -168,16 +168,8 @@ locale's separator on display; this deck shows the slash.
 
 ## Cost
 
-Linear in the cells, and about 15x the cost of reading the values, because the
-code is scanned again for every cell:
-
-| cells with a format | `rows()` | `displayRows()` |
-|---|---|---|
-| 3 000 | 33 ms | 506 ms |
-| 12 000 | 137 ms | 1 999 ms |
-| 48 000 | 536 ms | 7 911 ms |
-
-A cell with no format costs nothing extra. Parsing each distinct code once per
+Linear in the cells, and many times the cost of reading the values with
+`rows()`, because the code is scanned again for every cell. A cell with no format costs nothing extra. Parsing each distinct code once per
 sheet would remove most of the cost; it has not been needed.
 
 ## ODS

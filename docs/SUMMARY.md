@@ -27,4 +27,5 @@
 # Internal
 
 - [Memory](internal/memory.md)
+- [Locale findings](internal/locale.md)
 - [The ZIP container](internal/zip.md)

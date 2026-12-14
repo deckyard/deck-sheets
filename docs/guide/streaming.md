@@ -37,16 +37,10 @@ You see each row once, in order. For random access, read the workbook.
 
 ## Cost
 
-A 25 000-row, 20-column XLSX (500 000 cells, 16 MB of sheet XML, 5.6 MB of
-shared strings), on a 0.28.0 development build, on one host:
-
-| | time | peak RSS |
-|---|---|---|
-| `open`, the whole workbook | 27 s | 970 MB |
-| `openRows` loop in a function | 19 s | 165 MB |
-| `openRows` loop at top level | 22 s | 175 MB |
-
-A row costs less than in a whole read, in a sixth of the memory.
+Time is linear in the rows. A row costs less than in a whole read, and memory
+stays a small fraction of what `open` holds for the same workbook, whatever
+the sheet's length. A loop in a function is a little faster than one at top
+level.
 See [Memory](../internal/memory.md).
 
 ## Formats

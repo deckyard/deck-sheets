@@ -86,7 +86,7 @@ what ODF cannot express. Gnumeric stores styles as rectangular regions; see
 LibreOffice™ and checks that the fill, bold, centring and two number formats
 arrived. It is why the ODS writer uses `fo:font-family`: `style:font-name`
 refers to a font face that must be declared separately, and LibreOffice
-ignored it.
+ignores it otherwise.
 
 ## Not carried
 
@@ -94,6 +94,7 @@ ignored it.
   single underline rule becomes a box.
 - Border colours, and dashed, dotted and double rules, which read back as the
   nearest weight.
-- Row heights, column widths, merged cells, frozen panes.
+- Row heights and merged cells. Column widths and frozen panes are layout,
+  kept by XLSX and ODS ([The model](model.md)), not by Gnumeric™.
 - Conditional formatting and data validation: not read, and dropped on a
   round trip.

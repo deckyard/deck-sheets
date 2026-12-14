@@ -84,11 +84,11 @@ linear, not 2^n.
 | `MAX_RESOLVED_CELLS` | 500 000 | cells one evaluation resolves | `#NUM!` |
 | `MAX_RANGE_CELLS` | 1 000 000 | cells one range covers | `#NUM!` |
 
-The first two are checked before the formula is walked: a long enough run of
-prefix operators used to crash the interpreter with no catchable error. They
+The first two are checked before the formula is walked, so a long run of
+prefix operators throws instead of exhausting the interpreter's stack. They
 apply only to evaluation. Reading and writing a file never parses a formula,
 so a formula of any size round-trips. The text limits are in
-[Reading untrusted files](untrusted.md#evaluating-a-formula-from-an-untrusted-file).
+[Reading untrusted files](untrusted.md#evaluating-formulas-from-an-untrusted-file).
 
 ## Functions
 
@@ -127,16 +127,6 @@ Taking the first cell instead would give answers that look right and are not.
 
 ## Cost
 
-Called from a program on a 0.28.0 development build, on one host (best of
-three):
-
-| Work | Time |
-|---|---|
-| `SUM` over 5 000 cells | 0.3 s |
-| `SUM` over 50 000 cells | 3.5 s |
-| recalculating 4 000 formula cells | 4.2 s |
-| a 2 000-cell dependency chain | 1.1 s |
-| parsing a 100-token formula | 13 ms |
-
-Parsing is the only superlinear step, and `MAX_FORMULA_TOKENS` bounds it. See
+A range function is linear in the cells it covers, `recalculate` in the
+formula cells, and a dependency chain in its length. Parsing is the only superlinear step, and `MAX_FORMULA_TOKENS` bounds it. See
 [Memory](../internal/memory.md).

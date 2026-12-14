@@ -19,7 +19,7 @@ media type at a fixed offset:
 
 `archive.pack` keeps the order it is given. An `archive.Entry` with
 `stored: true` is written with method 0, its sizes and CRC in the local header,
-no data descriptor and no extra field (Jennifer 0.29.0 on). The other members
+no data descriptor and no extra field. The other members
 are deflated.
 
 | Writer | what `file(1)` reports |
