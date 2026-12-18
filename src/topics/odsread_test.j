@@ -36,7 +36,8 @@ func odsOneRow(cells as string) {
 }
 
 func testReadOdsContentReadsSheetNames() {
-    def wb as Workbook init readOdsContent(odsDocument("<table:table table:name=\"First\"><table:table-row>" +
+    def wb as Workbook init readOdsContent(odsDocument("<table:table table:name=\"First\">" +
+        "<table:table-row>" +
         "<table:table-cell office:value-type=\"string\"><text:p>a</text:p>" +
         "</table:table-cell></table:table-row></table:table>" +
         "<table:table table:name=\"Second Sheet\"><table:table-row>" +
@@ -46,14 +47,16 @@ func testReadOdsContentReadsSheetNames() {
 }
 
 func testAnUnnamedTableGetsAPositionalName() {
-    def wb as Workbook init readOdsContent(odsDocument("<table:table><table:table-row><table:table-cell " +
+    def wb as Workbook init readOdsContent(odsDocument("<table:table><table:table-row>" +
+        "<table:table-cell " +
         "office:value-type=\"string\"><text:p>a</text:p>" +
         "</table:table-cell></table:table-row></table:table>"));
     testing.assertEqual(sheetNames($wb), ["Sheet1"]);
 }
 
 func testReadsAStringCell() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\">" +
         "<text:p>Widget &amp; Co</text:p></table:table-cell>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertEqual(asString(cell($s, "A1")), "Widget & Co");
@@ -63,13 +66,15 @@ func testReadsAStringCell() {
 func testReadsAFloatCellFromItsAttributeNotItsText() {
     # The attribute is the machine-readable half: the text is a rendering and
     # may have lost precision or carry a locale's separator.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"float\" office:value=\"9.99\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"float\" office:value=\"9.99\">" +
         "<text:p>9,99 EUR</text:p></table:table-cell>"));
     testing.assertEqual(asNumber(cell(sheetByName($wb, "Sheet1"), "A1")), 9.99);
 }
 
 func testReadsAPercentageAndACurrencyAsNumbers() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"percentage\" office:value=\"0.15\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"percentage\" office:value=\"0.15\">" +
         "<text:p>15%</text:p></table:table-cell>" +
         "<table:table-cell office:value-type=\"currency\" office:value=\"12.5\">" +
         "<text:p>EUR 12.50</text:p></table:table-cell>"));
@@ -79,7 +84,8 @@ func testReadsAPercentageAndACurrencyAsNumbers() {
 }
 
 func testReadsABooleanCell() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"boolean\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"boolean\" " +
         "office:boolean-value=\"true\"><text:p>TRUE</text:p></table:table-cell>" +
         "<table:table-cell office:value-type=\"boolean\" " +
         "office:boolean-value=\"false\"><text:p>FALSE</text:p></table:table-cell>"));
@@ -89,7 +95,8 @@ func testReadsABooleanCell() {
 }
 
 func testReadsADateCell() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"date\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"date\" " +
         "office:date-value=\"2026-10-02\"><text:p>2026-10-02</text:p>" +
         "</table:table-cell>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
@@ -98,7 +105,8 @@ func testReadsADateCell() {
 }
 
 func testADateWithATimeKeepsIt() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"date\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"date\" " +
         "office:date-value=\"2026-10-02T14:30:00\"><text:p>x</text:p>" +
         "</table:table-cell>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
@@ -111,7 +119,8 @@ func testADateWithATimeKeepsIt() {
 
 func testReadsATimeOfDayAsAFractionOfADay() {
     # ODS writes a duration, which is the fractional part of a date serial.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"time\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"time\" " +
         "office:time-value=\"PT12H00M00S\"><text:p>12:00</text:p>" +
         "</table:table-cell>" +
         "<table:table-cell office:value-type=\"time\" " +
@@ -123,7 +132,8 @@ func testReadsATimeOfDayAsAFractionOfADay() {
 }
 
 func testReadsAFormulaAndTranslatesItToA1() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell table:formula=\"of:=[.B3]*[.C2]\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "table:formula=\"of:=[.B3]*[.C2]\" " +
         "office:value-type=\"float\" office:value=\"19.98\">" +
         "<text:p>19.98</text:p></table:table-cell>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
@@ -139,7 +149,8 @@ func testReadsAFormulaAndTranslatesItToA1() {
 func testReadsAnErrorCode() {
     # ODF has no error type, so an untyped cell whose text reads as a code is
     # the only signal there is.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell><text:p>#DIV/0!</text:p></table:table-cell>" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell><text:p>#DIV/0!</text:p>" +
+        "</table:table-cell>" +
         "<table:table-cell><text:p>#N/A</text:p></table:table-cell>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertEqual(kindOf(cell($s, "A1")), "error");
@@ -148,7 +159,8 @@ func testReadsAnErrorCode() {
 }
 
 func testAnUntypedCellWithPlainTextIsText() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell><text:p>plain</text:p></table:table-cell>"));
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell><text:p>plain</text:p>" +
+        "</table:table-cell>"));
     testing.assertEqual(kindOf(cell(sheetByName($wb, "Sheet1"), "A1")), "text");
 }
 
@@ -164,7 +176,8 @@ func testAnEmptyCellStaysEmpty() {
 func testRepeatedColumnsAdvanceThePosition() {
     # The run-length encoding is how ODS writes a gap. Two repeated empty
     # cells must leave A1 and B1 empty and put the value in C1.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell table:number-columns-repeated=\"2\"/>" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "table:number-columns-repeated=\"2\"/>" +
         "<table:table-cell office:value-type=\"float\" office:value=\"7\">" +
         "<text:p>7</text:p></table:table-cell>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
@@ -174,7 +187,8 @@ func testRepeatedColumnsAdvanceThePosition() {
 }
 
 func testARepeatedValueIsExpandedAcrossTheRun() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"float\" office:value=\"1\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"float\" office:value=\"1\" " +
         "table:number-columns-repeated=\"3\"><text:p>1</text:p>" +
         "</table:table-cell>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
@@ -187,7 +201,8 @@ func testARepeatedValueIsExpandedAcrossTheRun() {
 func testAHugeEmptyRunDoesNotMaterialiseCells() {
     # A file routinely pads a row to the end of the grid. Expanding that
     # literally would turn a tiny file into millions of cells.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell table:number-columns-repeated=\"16384\"/>"));
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "table:number-columns-repeated=\"16384\"/>"));
     testing.assertEqual(cellCount(sheetByName($wb, "Sheet1")), 0);
 }
 
@@ -216,7 +231,8 @@ func testRowsInsideAHeaderGroupAreStillRows() {
 }
 
 func testAMultiParagraphCellJoinsWithNewlines() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\">" +
         "<text:p>one</text:p><text:p>two</text:p></table:table-cell>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "one\ntwo");
 }
@@ -224,7 +240,8 @@ func testAMultiParagraphCellJoinsWithNewlines() {
 func testAStyledRunInsideAParagraphIsNotLost() {
     # A styled fragment becomes a <text:span>; taking only the paragraph's own
     # text would drop it.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\">" +
         "<text:p>a<text:span>BOLD</text:span>b</text:p></table:table-cell>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "aBOLDb");
 }
@@ -232,19 +249,22 @@ func testAStyledRunInsideAParagraphIsNotLost() {
 func testRepeatedSpacesAreRestored() {
     # ODS collapses a run of spaces into one element with a count, because XML
     # character data would lose them.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\">" +
         "<text:p>a<text:s text:c=\"3\"/>b</text:p></table:table-cell>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "a   b");
 }
 
 func testATabAndALineBreakInAParagraph() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\">" +
         "<text:p>a<text:tab/>b<text:line-break/>c</text:p></table:table-cell>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "a\tb\nc");
 }
 
 func testAStringValueAttributeWinsOverTheText() {
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\" " +
         "office:string-value=\"real\"><text:p>shown</text:p></table:table-cell>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "real");
 }
@@ -252,7 +272,8 @@ func testAStringValueAttributeWinsOverTheText() {
 func testACoveredCellStillTakesItsPosition() {
     # A merged region's hidden cells are <covered-table-cell>; they occupy a
     # column even though they show nothing.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\"><text:p>a</text:p>" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\"><text:p>a</text:p>" +
         "</table:table-cell><table:covered-table-cell/>" +
         "<table:table-cell office:value-type=\"string\"><text:p>c</text:p>" +
         "</table:table-cell>"));
@@ -264,7 +285,8 @@ func testACoveredCellStillTakesItsPosition() {
 
 func testAFloatWithAnUnreadableValueFallsBackToItsText() {
     # Damage, not bad data: keep the cell rather than refusing the file.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"float\" office:value=\"not a number\">" +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"float\" office:value=\"not a number\">" +
         "<text:p>oops</text:p></table:table-cell>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
     testing.assertEqual(kindOf($v), "text");
@@ -383,7 +405,8 @@ func testAnEntityBombIsNotExpanded() {
 func testAColumnRepeatIsCappedPerAxis() {
     # A row repeat belongs on the row element, so on a cell it is ignored and
     # only the column axis applies: 16384 columns clamp to MAX_REPEAT.
-    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell office:value-type=\"string\" " +
+    def wb as Workbook init readOdsContent(odsOneRow("<table:table-cell " +
+        "office:value-type=\"string\" " +
         "table:number-columns-repeated=\"16384\" " +
         "table:number-rows-repeated=\"1048576\"><text:p>x</text:p>" +
         "</table:table-cell>"));
@@ -550,7 +573,8 @@ func testOdsColumnWidthsReadInAnyUnit() {
             "<style:table-column-properties style:column-width=\"0.875in\"/></style:style>" +
             "</office:automatic-styles><office:body><office:spreadsheet>" +
             "<table:table table:name=\"S\">" +
-            "<table:table-column table:style-name=\"co1\" table:number-columns-repeated=\"16384\"/>" +
+            "<table:table-column table:style-name=\"co1\" " +
+            "table:number-columns-repeated=\"16384\"/>" +
             "<table:table-row><table:table-cell office:value-type=\"float\" office:value=\"1\"/>" +
             "<table:table-cell office:value-type=\"float\" office:value=\"2\"/></table:table-row>" +
             "</table:table></office:spreadsheet></office:body></office:document-content>"));

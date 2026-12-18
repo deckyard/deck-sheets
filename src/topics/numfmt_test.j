@@ -168,7 +168,18 @@ func testFormatSurvivesMalformedCodes() {
     # None of these is a real code. Each has to come back with something
     # rather than failing, because a format is a presentation detail and a
     # file full of odd codes should still be readable.
-    for (def code in ['0.00"abc', "[Red0.00", '0.00\\', "_", "*", "/", "0.00E", "[>]0.00", "# ?/"]) {
+    def codes as list of string init [
+        '0.00"abc',
+        "[Red0.00",
+        '0.00\\',
+        "_",
+        "*",
+        "/",
+        "0.00E",
+        "[>]0.00",
+        "# ?/"
+    ];
+    for (def code in $codes) {
         applyFormat(number(1234.567), $code);
     }
     testing.assertEqual(applyFormat(number(1234.567), "[>]0.00"), "1234.57");

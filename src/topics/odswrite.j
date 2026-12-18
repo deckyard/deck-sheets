@@ -9,7 +9,8 @@
 def const ODF_VERSION as string init "1.3";
 
 /** The namespace declarations `content.xml` needs. */
-def const CONTENT_NAMESPACES as string init " xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"" +
+def const CONTENT_NAMESPACES as string init " xmlns:office=\"urn:oasis:names:tc:opendocument:" +
+    "xmlns:office:1.0\"" +
     " xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"" +
     " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"" +
     " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"" +

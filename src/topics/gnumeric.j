@@ -15,7 +15,8 @@ def const GNM_NS as string init "http://www.gnumeric.org/v10.dtd";
  * application version that wrote it rather than a format revision. This is
  * the oldest one that carries everything this deck writes.
  */
-def const GNM_VERSION as string init "<gnm:Version Epoch=\"1\" Major=\"12\" Minor=\"0\" Full=\"1.12.0\"/>";
+def const GNM_VERSION as string init "<gnm:Version Epoch=\"1\" Major=\"12\" Minor=\"0\" " +
+    "Full=\"1.12.0\"/>";
 
 /** The grid a declared sheet covers, which Gnumeric wants stated up front. */
 def const GNM_COLS as string init "256";

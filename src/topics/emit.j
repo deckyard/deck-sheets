@@ -19,7 +19,8 @@
 # it must never be handed the accumulator.
 
 /** The XML declaration both formats open every part with. */
-def const XML_DECLARATION as string init "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+def const XML_DECLARATION as string init "<?xml version=\"1.0\" encoding=\"UTF-8\" " +
+    "standalone=\"yes\"?>";
 
 /**
  * An opening tag with no attributes.

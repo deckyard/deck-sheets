@@ -15,7 +15,8 @@
  * close. The markup waits in `rest` as strings, which copy in constant time,
  * and moves into the `src` window a slice at a time, so a cursor that is
  * copied for every row (one held in a top-level variable is) copies the window
- * and not the sheet; the shared string table is strings too (`SharedTable`). The calling shape is `$r = nextRow($r)`:
+ * and not the sheet; the shared string table is strings too (`SharedTable`). The calling shape is
+ * `$r = nextRow($r)`:
  *
  *     def r as RowReader init openRows("huge.xlsx", "Sheet1");
  *     while (hasRow($r)) {

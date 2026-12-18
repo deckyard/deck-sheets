@@ -9,10 +9,12 @@
 def const XLSX_NS as string init "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 /** The relationships namespace, used for the `r:id` attributes. */
-def const XLSX_REL_NS as string init "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+def const XLSX_REL_NS as string init "http://schemas.openxmlformats.org/officeDocument/2006/" +
+    "relationships";
 
 /** The namespace of a `.rels` part's own elements. */
-def const XLSX_PKG_REL_NS as string init "http://schemas.openxmlformats.org/package/2006/relationships";
+def const XLSX_PKG_REL_NS as string init "http://schemas.openxmlformats.org/package/2006/" +
+    "relationships";
 
 /**
  * The first number format id a file may define for itself.

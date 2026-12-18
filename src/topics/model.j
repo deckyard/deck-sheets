@@ -242,7 +242,8 @@ def struct Styled {
  * @param placed {list of Placed} the cells
  * @param styled {list of Styled} the styles
  * @return {Sheet} the sheet
- * @throws {Error} kind "sheets" when the name is unusable; kind "limit" when there are too many cells
+ * @throws {Error} kind "sheets" when the name is unusable; kind "limit" when there are too many
+ *   cells
  */
 func styledSheetFrom(name as string, placed as list of Placed, styled as list of Styled) {
     def out as Sheet init sheetFrom($name, $placed);

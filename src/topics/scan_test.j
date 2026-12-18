@@ -79,13 +79,15 @@ func testChildNodesSkipsCommentsAndInstructions() {
 }
 
 func testChildNodesSkipsCdata() {
-    def kids as list of Node init rootChildren("<sheetData><![CDATA[<row />]]><cols /></sheetData>");
+    def kids as list of Node init rootChildren("<sheetData><![CDATA[<row />]]><cols />" +
+        "</sheetData>");
     testing.assertEqual(len($kids), 1);
     testing.assertEqual($kids[0].name, "cols");
 }
 
 func testChildNodesIsNotFooledByAGreaterThanInAnAttribute() {
-    def kids as list of Node init rootChildren("<sheetData><row desc=\"a > b\" /><cols /></sheetData>");
+    def kids as list of Node init rootChildren("<sheetData><row desc=\"a > b\" /><cols />" +
+        "</sheetData>");
     testing.assertEqual(len($kids), 2);
     testing.assertEqual($kids[0].name, "row");
     testing.assertEqual($kids[1].name, "cols");

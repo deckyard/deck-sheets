@@ -14,7 +14,8 @@
  */
 func patchFixture(sheetData as string) {
     return xlsxContainer({
-        "[Content_Types].xml": "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+        "[Content_Types].xml": "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/" +
+            "content-types\">" +
             "<Override PartName=\"/xl/workbook.xml\" ContentType=\"wb\"/>" +
             "<Override PartName=\"/xl/calcChain.xml\" ContentType=\"cc\"/></Types>",
         "xl/workbook.xml": "<workbook xmlns:r=\"r\"><sheets>" +
@@ -26,7 +27,8 @@ func patchFixture(sheetData as string) {
             "<Relationship Id=\"rId4\" Target=\"calcChain.xml\"/></Relationships>",
         "xl/sharedStrings.xml": "<sst><si><t>Name</t></si><si><t>Qty</t></si></sst>",
         "xl/styles.xml": "<styleSheet><cellXfs count=\"3\"><xf numFmtId=\"0\"/>" +
-            "<xf numFmtId=\"14\" applyNumberFormat=\"1\"/><xf numFmtId=\"2\"/></cellXfs></styleSheet>",
+            "<xf numFmtId=\"14\" applyNumberFormat=\"1\"/><xf numFmtId=\"2\"/></cellXfs>" +
+            "</styleSheet>",
         "xl/calcChain.xml": "<calcChain><c r=\"C2\" i=\"1\"/><c r=\"C3\"/></calcChain>",
         "xl/worksheets/sheet1.xml": "<worksheet><dimension ref=\"A1:C3\"/>" + $sheetData +
             "<pageMargins left=\"0.7\"/></worksheet>"
@@ -35,10 +37,13 @@ func patchFixture(sheetData as string) {
 
 /** The fixture's sheet data: a header, two rows, a shared formula down C. */
 def const PATCH_ROWS as string init "<sheetData>" +
-    "<row r=\"1\" spans=\"1:3\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row>" +
-    "<row r=\"2\" spans=\"1:3\"><c r=\"A2\" s=\"1\"><v>45000</v></c><c r=\"B2\" s=\"2\"><v>3</v></c>" +
+    "<row r=\"1\" spans=\"1:3\"><c r=\"A1\" t=\"s\"><v>0</v></c>" +
+    "<c r=\"B1\" t=\"s\"><v>1</v></c></row>" +
+    "<row r=\"2\" spans=\"1:3\"><c r=\"A2\" s=\"1\"><v>45000</v></c>" +
+    "<c r=\"B2\" s=\"2\"><v>3</v></c>" +
     "<c r=\"C2\"><f t=\"shared\" ref=\"C2:C3\" si=\"0\">B2*2</f><v>6</v></c></row>" +
-    "<row r=\"3\" spans=\"1:3\"><c r=\"A3\" s=\"1\"><v>45001</v></c><c r=\"B3\" s=\"2\"><v>4</v></c>" +
+    "<row r=\"3\" spans=\"1:3\"><c r=\"A3\" s=\"1\"><v>45001</v></c>" +
+    "<c r=\"B3\" s=\"2\"><v>4</v></c>" +
     "<c r=\"C3\"><f t=\"shared\" si=\"0\"/><v>8</v></c></row></sheetData>";
 
 /**

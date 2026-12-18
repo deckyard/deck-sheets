@@ -105,12 +105,14 @@ func testASharedStringSplitIntoRunsIsJoined() {
 }
 
 func testAnOutOfRangeSharedStringIndexIsEmptyRatherThanFatal() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"s\"><v>99</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"s\"><v>99</v></c>" +
+        "</row>"));
     testing.assertTrue(isEmpty(cell(sheetByName($wb, "Sheet1"), "A1")));
 }
 
 func testReadsAnInlineString() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>inline</t></is></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is>" +
+        "<t>inline</t></is></c></row>"));
     testing.assertEqual(asString(cell(sheetByName($wb, "Sheet1"), "A1")), "inline");
 }
 
@@ -132,14 +134,16 @@ func testReadsNumbersBooleansAndErrors() {
 }
 
 func testReadsAnIsoDateCell() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"d\"><v>2026-10-02</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" t=\"d\"><v>" +
+        "2026-10-02</v></c></row>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
     testing.assertEqual(kindOf($v), "stamp");
     testing.assertEqual(time.format(asTime($v), "%Y-%m-%d"), "2026-10-02");
 }
 
 func testReadsAFormulaWithItsCachedResult() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><f>B3*C2</f><v>19.98</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><f>B3*C2</f><v>" +
+        "19.98</v></c></row>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
     match ($v) {
         when Formula(f) {
@@ -153,7 +157,8 @@ func testReadsAFormulaWithItsCachedResult() {
 func testAFormulaKeepsItsA1SpellingUntranslated() {
     # XLSX already stores A1, which is the model's dialect, so nothing should
     # happen to the expression on the way in.
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><f>SUM(A1:A5)+Sheet2!B1</f><v>1</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><f>" +
+        "SUM(A1:A5)+Sheet2!B1</f><v>1</v></c></row>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
     match ($v) {
         when Formula(f) { testing.assertEqual($f.source, "SUM(A1:A5)+Sheet2!B1"); }
@@ -164,7 +169,8 @@ func testAFormulaKeepsItsA1SpellingUntranslated() {
 func testTheCellReferenceDecidesThePositionNotTheOrder() {
     # A row writes only its non-empty cells, so trusting position would close
     # up every gap.
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"D1\"><v>4</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><v>1</v></c><c " +
+        "r=\"D1\"><v>4</v></c></row>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertEqual(asNumber(cell($s, "A1")), 1.0);
     testing.assertTrue(isEmpty(cell($s, "B1")));
@@ -183,7 +189,8 @@ func testTheRowAttributeDecidesTheRow() {
 }
 
 func testARowWithNoAttributeFallsBackToItsPosition() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row><c><v>1</v></c></row><row><c><v>2</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row><c><v>1</v></c></row><row><c><v>2</v></c>" +
+        "</row>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertEqual(asNumber(cell($s, "A1")), 1.0);
     testing.assertEqual(asNumber(cell($s, "A2")), 2.0);
@@ -284,14 +291,16 @@ func testASheetNamingAMissingPartIsEmptyNotFatal() {
 }
 
 func testACellWithNoValueIsEmpty() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" s=\"0\"/><c r=\"B1\"><v>2</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\" s=\"0\"/><c r=\"B1\">" +
+        "<v>2</v></c></row>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertTrue(isEmpty(cell($s, "A1")));
     testing.assertEqual(asNumber(cell($s, "B1")), 2.0);
 }
 
 func testAnUnreadableNumberFallsBackToItsText() {
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><v>not a number</v></c></row>"));
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><v>not a number</v>" +
+        "</c></row>"));
     def v as Value init cell(sheetByName($wb, "Sheet1"), "A1");
     testing.assertEqual(kindOf($v), "text");
     testing.assertEqual(asString($v), "not a number");
@@ -325,7 +334,8 @@ func testAnOffGridRowNumberIsDroppedNotBelieved() {
     # A file may claim any row number. Believing r="999999999999" would make it
     # the sheet's extent, after which any caller walking the sheet loops about
     # a trillion times - a denial of service out of a 657-byte file.
-    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"999999999999\"><c r=\"A999999999999\"><v>1</v></c></row>" +
+    def wb as Workbook init readXlsx(xlsxOneSheet("<row r=\"999999999999\"><c " +
+        "r=\"A999999999999\"><v>1</v></c></row>" +
         "<row r=\"1\"><c r=\"A1\"><v>7</v></c></row>"));
     def s as Sheet init sheetByName($wb, "Sheet1");
     testing.assertTrue($s.rowCount <= MAX_ROW + 1);

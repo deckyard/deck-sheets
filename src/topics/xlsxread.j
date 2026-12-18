@@ -1099,7 +1099,8 @@ func isStyledXf(cellStyles as list of Style, xf as int) {
  * @param styled {list of StyledXf} the styled cells
  * @param cellStyles {list of Style} one style per `cellXfs` entry
  * @return {Sheet} the sheet
- * @throws {Error} kind "sheets" when the name is unusable; kind "limit" when there are too many cells
+ * @throws {Error} kind "sheets" when the name is unusable; kind "limit" when there are too many
+ *   cells
  */
 func xfSheetFrom(
     name as string,

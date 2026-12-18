@@ -953,7 +953,14 @@ func readOdsGroupCells(
             for (def p in readOdsRowCells($src, $inner, $at, $runLength)) {
                 $out[] = $p;
             }
-            for (def st in readOdsRowStyles($src, $inner, $at, $runLength, $styles, $columnStyles)) {
+            def rowStyles as list of Styled init readOdsRowStyles(
+                $src,
+                $inner,
+                $at,
+                $runLength,
+                $styles,
+                $columnStyles);
+            for (def st in $rowStyles) {
                 $styled[] = $st;
             }
             $at = $at + $runLength;

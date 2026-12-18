@@ -309,7 +309,8 @@ func newRowsMarkup(plan as list of CellChange, from as int, to2 as int, context 
         }
         def body as string init strings.join($cells, "");
         if ($body != "") {
-            $out[] = tagOpenWith("row", {"r": convert.toString($row + 1)}) + $body + tagClose("row");
+            $out[] = tagOpenWith("row", {"r": convert.toString($row + 1)}) + $body +
+                tagClose("row");
         }
     }
     return strings.join($out, "");

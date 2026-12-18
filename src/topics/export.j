@@ -95,7 +95,8 @@ export func toHtmlDocument(s as Sheet, title as string) as string {
     # Raw strings: a `{` in a cooked string opens an interpolation slot, and
     # CSS is mostly braces.
     $parts[] = "<style>\n";
-    $parts[] = 'table { border-collapse: collapse; font-family: system-ui, sans-serif; font-size: 14px; }';
+    $parts[] = 'table { border-collapse: collapse; font-family: system-ui, sans-serif; ' +
+        'font-size: 14px; }';
     $parts[] = "\n";
     $parts[] = 'td { padding: 2px 8px; vertical-align: bottom; }';
     $parts[] = "\n</style>\n</head>\n<body>\n";

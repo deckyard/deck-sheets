@@ -504,7 +504,8 @@ func odfFractionElement(section as string, shape as NumShape) {
     if ($fixed > 0) {
         $attrs["number:denominator-value"] = convert.toString($fixed);
     } else {
-        $attrs["number:max-denominator-value"] = convert.toString(odfLargestDenominator($halves[1]));
+        $attrs["number:max-denominator-value"] = convert.toString(
+            odfLargestDenominator($halves[1]));
     }
     return tagEmpty("number:fraction", $attrs);
 }
