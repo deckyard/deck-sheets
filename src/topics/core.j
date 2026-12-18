@@ -141,17 +141,28 @@ func xmlEscape(s as string) {
  * hexadecimal. An unknown entity is **left standing** rather than raising: a
  * spreadsheet exporter writing `&nbsp;` should not make a workbook unreadable.
  *
- * @param s {string} text that may carry entity references
- * @return {string} the text with every reference this deck knows resolved
+ * Line ends are normalised first, as an XML parser does before anything else
+ * (XML 1.0, section 2.11): a CR LF pair and a lone CR become LF. A CR written
+ * as `&#13;` is a reference, not a line end, and stays. Every reader's text
+ * passes through here or through `xml.decode`, so all of them agree.
+ *
+ * @param s {string} raw text from a document, which may carry entity references
+ * @return {string} the text with line ends normalised and every reference this
+ *   deck knows resolved
  * @example
  *   xmlUnescape("Widget &amp; Co");   # "Widget & Co"
  *   xmlUnescape("caf&#233;");         # "café"
+ *   xmlUnescape("a\r\nb");            # "a\nb"
  */
 func xmlUnescape(s as string) {
-    if (strings.indexOf($s, "&") < 0) {
-        return $s;
+    def text as string init $s;
+    if (strings.contains($text, "\r")) {
+        $text = strings.replace(strings.replace($text, "\r\n", "\n"), "\r", "\n");
     }
-    def parts as list of string init strings.split($s, "&");
+    if (strings.indexOf($text, "&") < 0) {
+        return $text;
+    }
+    def parts as list of string init strings.split($text, "&");
     def out as string init $parts[0];
     for (def i as int init 1; $i < len($parts); $i = $i + 1) {
         $out = $out + resolveReference($parts[$i]);

@@ -409,3 +409,13 @@ func testGnumericBombIsALimit() {
         testing.assertEqual($e.kind, "limit");
     }
 }
+
+func testCrLfInGnumericTextReadsAsLf() {
+    def document as string init "<?xml version=\"1.0\"?><gnm:Workbook " +
+        "xmlns:gnm=\"http://www.gnumeric.org/v10.dtd\"><gnm:Sheets>" +
+        "<gnm:Sheet><gnm:Name>S</gnm:Name><gnm:Cells><gnm:Cell Row=\"0\" Col=\"0\" " +
+        "ValueType=\"60\">Unit \r\nprice</gnm:Cell></gnm:Cells></gnm:Sheet>" +
+        "</gnm:Sheets></gnm:Workbook>";
+    def s as Sheet init sheetByName(readGnumeric(encoding.encode("utf-8", $document)), "S");
+    testing.assertEqual(asString(cell($s, "A1")), "Unit \nprice");
+}

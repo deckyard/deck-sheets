@@ -104,3 +104,12 @@ func testNumericEntityRejectsNonNumeric() {
     testing.assertEqual(numericEntity("abc"), "");
     testing.assertEqual(numericEntity("#0"), "");
 }
+
+func testXmlUnescapeNormalisesLineEnds() {
+    # XML 1.0, section 2.11: CR LF and a lone CR are LF; a CR written as a
+    # reference is kept.
+    testing.assertEqual(xmlUnescape("Unit \r\nprice"), "Unit \nprice");
+    testing.assertEqual(xmlUnescape("a\rb\r\n"), "a\nb\n");
+    testing.assertEqual(xmlUnescape("a&#13;\nb"), "a\r\nb");
+    testing.assertEqual(xmlUnescape("a &amp;\r\nb"), "a &\nb");
+}

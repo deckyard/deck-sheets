@@ -45,6 +45,12 @@ date into its serial number. ODS stores a format code as a tree of components,
 so the code is taken apart on write and rebuilt on read; see
 [Number formats](formats-applied.md). Tests assert each of these losses.
 
+Line ends in cell text follow the XML rule in all three XML formats, whole
+or streamed: a CR LF pair and a lone CR read as LF, so a header saved as
+`"Unit \r\nprice"` reads as `"Unit \nprice"`. A CR written as the
+reference `&#13;` is kept. The writers put a CR into the XML as it is, so it
+also reads back as LF.
+
 ## OpenDocument (.ods)
 
 A ZIP container of XML. The reader tolerates a missing `mimetype` member
@@ -113,9 +119,28 @@ the sheet. A replaced cell keeps its style. Text is written inline, so the
 shared string table is not touched; `Empty` clears a value and keeps the
 style. A formula goes in with the cached result its `Value` carries.
 
+`patchXlsxCells` takes a `CellPatch{value, format}` per cell, and a change
+with a format shows in it. The cell's `cellXfs` entry is copied with only its
+number format replaced, appended to `styles.xml` once per distinct pair of old
+entry and format, and the cell points at the copy, so font, fill, border and
+alignment stay. A date then goes into a General cell, and text can be kept
+as text with `@`:
+
+```jennifer
+fs.writeBytes("report.xlsx", sheet.patchXlsxCells($raw, "Summary", {
+    "T2": sheet.CellPatch{value: sheet.date($due), format: "yyyy-mm-dd"},
+    "V2": sheet.CellPatch{value: sheet.text("01/12"), format: "@"},
+    "W2": sheet.CellPatch{value: sheet.number(3.0), format: ""}
+}));
+```
+
+`""` keeps the cell's format and `General` sets the general one. A code that
+is not a built-in format is found in or added to `<numFmts>`. `styles.xml`
+keeps its bytes unless a change carries a format.
+
 Refused rather than written wrong: the cell holding a shared formula other
 cells use, a cell inside an array formula, and a date in a cell without a
-date format. When a formula cell gets a plain value, `calcChain.xml` would
+date format when the change gives none. When a formula cell gets a plain value, `calcChain.xml` would
 point at a cell with no formula, so it is dropped and Excel rebuilds it.
 A worksheet written with a namespace prefix, or one cut short, is not patched.
 

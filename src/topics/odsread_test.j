@@ -581,3 +581,15 @@ func testOdsColumnWidthsReadInAnyUnit() {
     # 0.875 in is 63 pt, twelve characters; only the sheet's two columns keep it.
     testing.assertEqual(sheetByName($wb, "S").layout.columnWidths, {"A": 12.0, "B": 12.0});
 }
+
+func testCrLfInOdsTextReadsAsLf() {
+    # The XML end-of-line rule; the byte walker applies it as xml.decode does.
+    def s as Sheet init sheetByName(
+        readOdsContent(odsOneRow(
+            "<table:table-cell office:value-type=\"string\"><text:p>Unit \r\nprice" +
+                "</text:p></table:table-cell><table:table-cell office:value-type=\"string\">" +
+                "<text:p>a\r<text:span>b</text:span></text:p></table:table-cell>")),
+        "Sheet1");
+    testing.assertEqual(asString(cell($s, "A1")), "Unit \nprice");
+    testing.assertEqual(asString(cell($s, "B1")), "a\nb");
+}
