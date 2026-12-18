@@ -604,14 +604,9 @@ func odsRowMarkup(line as list of Value, styleNames as list of string) {
  */
 func styleNamesForRow(s as Sheet, row as int, sheetIndex as int) {
     def out as list of string init [];
-    def rowText as string init convert.toString($row + 1);
+    def indices as list of int init rowStyleIndices($s, $row);
     for (def c in 0..$s.colCount) {
-        def key as string init columnName($c) + $rowText;
-        if (not maps.has($s.cellStyles, $key)) {
-            $out[] = "";
-            continue;
-        }
-        def index as int init $s.cellStyles[$key];
+        def index as int init $indices[$c];
         if ($index <= 0 or $index >= len($s.styles)) {
             $out[] = "";
             continue;

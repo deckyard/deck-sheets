@@ -3,8 +3,8 @@
 
 # The cell model
 
-A `Workbook` holds an ordered list of `Sheet`s, a `Sheet` holds cells keyed by
-A1 reference, and a cell holds a `Value`. Every format reads into and writes
+A `Workbook` holds an ordered list of `Sheet`s, a `Sheet` holds its cells row
+by row, and a cell holds a `Value`. Every format reads into and writes
 from this model.
 
 ## Value
@@ -63,6 +63,25 @@ Cells are stored sparsely. `cellCount($s)` counts stored cells; `extent($s)`
 is the area they span, also held as `$s.rowCount` / `$s.colCount`. Setting a
 cell to `Empty` removes it. The extent grows to cover a cell and never shrinks,
 as in both file formats.
+
+The tables behind this, `$s.cellRows` and `$s.styleRuns`, hold a row's cells
+as two parallel lists and a column's styles as runs of rows. They are the
+model's internals: read and write through `cell`, `setCell`, `rows`,
+`styleAt`, `setAreaStyle` and `styledCount`, which do not change when the
+tables do.
+
+Up to 0.8.0 the fields were `cells as map of string to Value` and
+`cellStyles as map of string to int`, both keyed by A1. Code that reached
+into them changes as follows:
+
+| 0.8.0 | Now |
+| --- | --- |
+| `$s.cells["B7"]` | `sheet.cell($s, "B7")` |
+| `len($s.cells)` | `sheet.cellCount($s)` |
+| `maps.keys($s.cells)` | `sheet.rows($s)`, or `$s.cellRows[$r].cols` per row |
+| `$s.cellStyles["B7"]` | `sheet.styleAt($s, "B7")` |
+| `len($s.cellStyles)` | `sheet.styledCount($s)` |
+| a `Sheet{cells: ..., cellStyles: ...}` literal | `sheet.newSheet` or `sheet.sheetOf` |
 
 `$s.layout` holds how the sheet is shown: column widths in characters of the
 default font, and how many rows and columns are frozen in view.

@@ -934,17 +934,13 @@ func xlsxWorksheet(
         # Each reference is spelled once, from the column names and the row
         # number, rather than rebuilt by cellRef for every use.
         def rowText as string init convert.toString($r + 1);
+        def locals as list of int init rowStyleIndices($s, $r);
         def styleIndices as list of string init [];
         for (def c in 0..len($lines[$r])) {
-            def key as string init $columns[$c] + $rowText;
-            def local as int init -1;
-            if (maps.has($s.cellStyles, $key)) {
-                $local = $s.cellStyles[$key];
-            }
             $styleIndices[] = xlsxStyleIndex(
                 $formats,
                 $sheetIndex,
-                $local,
+                $locals[$c],
                 $s.styles,
                 $lines[$r][$c]);
         }
@@ -993,10 +989,12 @@ func xlsxSheetViews(layout as SheetLayout) {
         $active = "topRight";
     }
     $pane["activePane"] = $active;
+    # The cursor goes to the first cell that scrolls, as Excel writes it.
+    def first as string init $pane["topLeftCell"];
     return tagOpen("sheetViews") +
         tagOpenWith("sheetView", {"workbookViewId": "0"}) +
         tagEmpty("pane", $pane) +
-        tagEmpty("selection", {"pane": $active}) +
+        tagEmpty("selection", {"pane": $active, "activeCell": $first, "sqref": $first}) +
         tagClose("sheetView") + tagClose("sheetViews");
 }
 

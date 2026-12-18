@@ -886,9 +886,9 @@ func gnumericBorderCode(weight as BorderStyle) {
  */
 func gnumericStylesMarkup(s as Sheet) {
     def parts as list of string init [];
-    def open as list of StyleRun init [];
+    def open as list of RegionRun init [];
     for (def r in 0..$s.rowCount) {
-        def here as list of StyleRun init gnumericRowRuns($s, $r);
+        def here as list of RegionRun init gnumericRowRuns($s, $r);
         for (def one in closedRuns($open, $here, $r)) {
             $parts[] = $one;
         }
@@ -912,7 +912,7 @@ func gnumericStylesMarkup(s as Sheet) {
  * @field toCol {int} the last column
  * @field style {Style} what they all carry
  */
-def struct StyleRun {
+def struct RegionRun {
     fromRow as int,
     fromCol as int,
     toCol as int,
@@ -924,10 +924,10 @@ def struct StyleRun {
  *
  * @param s {Sheet} the sheet
  * @param row {int} the zero-based row
- * @return {list of StyleRun} the runs, left to right
+ * @return {list of RegionRun} the runs, left to right
  */
 func gnumericRowRuns(s as Sheet, row as int) {
-    def out as list of StyleRun init [];
+    def out as list of RegionRun init [];
     def runStart as int init -1;
     def runStyle as Style init style();
     for (def c in 0..($s.colCount + 1)) {
@@ -938,7 +938,7 @@ func gnumericRowRuns(s as Sheet, row as int) {
             $styled = not isPlain($here);
         }
         if ($runStart >= 0 and (not $styled or not sameStyle($here, $runStyle))) {
-            $out[] = StyleRun{fromRow: $row, fromCol: $runStart, toCol: $c - 1, style: $runStyle};
+            $out[] = RegionRun{fromRow: $row, fromCol: $runStart, toCol: $c - 1, style: $runStyle};
             $runStart = -1;
         }
         if ($styled and $runStart < 0) {
@@ -952,12 +952,12 @@ func gnumericRowRuns(s as Sheet, row as int) {
 /**
  * The open runs this row does not continue, as finished regions.
  *
- * @param open {list of StyleRun} the runs carried down from the row above
- * @param here {list of StyleRun} this row's runs
+ * @param open {list of RegionRun} the runs carried down from the row above
+ * @param here {list of RegionRun} this row's runs
  * @param row {int} the zero-based row
  * @return {list of string} the region elements for the runs that ended
  */
-func closedRuns(open as list of StyleRun, here as list of StyleRun, row as int) {
+func closedRuns(open as list of RegionRun, here as list of RegionRun, row as int) {
     def out as list of string init [];
     for (def i in 0..len($open)) {
         if (not continuesRun($here, $open[$i])) {
@@ -973,13 +973,13 @@ func closedRuns(open as list of StyleRun, here as list of StyleRun, row as int) 
  * A continued run keeps its `fromRow`, which is what makes the region span
  * several rows when it is finally written.
  *
- * @param open {list of StyleRun} the runs carried down from the row above
- * @param here {list of StyleRun} this row's runs
+ * @param open {list of RegionRun} the runs carried down from the row above
+ * @param here {list of RegionRun} this row's runs
  * @param row {int} the zero-based row
- * @return {list of StyleRun} the runs to carry into the next row
+ * @return {list of RegionRun} the runs to carry into the next row
  */
-func extendedRuns(open as list of StyleRun, here as list of StyleRun, row as int) {
-    def out as list of StyleRun init [];
+func extendedRuns(open as list of RegionRun, here as list of RegionRun, row as int) {
+    def out as list of RegionRun init [];
     for (def i in 0..len($here)) {
         def carried as int init openRunAt($open, $here[$i]);
         if ($carried >= 0) {
@@ -994,22 +994,22 @@ func extendedRuns(open as list of StyleRun, here as list of StyleRun, row as int
 /**
  * Whether a row's runs continue an open one exactly.
  *
- * @param here {list of StyleRun} the row's runs
- * @param one {StyleRun} the open run
+ * @param here {list of RegionRun} the row's runs
+ * @param one {RegionRun} the open run
  * @return {bool} whether the row carries the same span and style
  */
-func continuesRun(here as list of StyleRun, one as StyleRun) {
+func continuesRun(here as list of RegionRun, one as RegionRun) {
     return openRunAt($here, $one) >= 0;
 }
 
 /**
  * Where a matching run sits in a list, by span and style.
  *
- * @param runs {list of StyleRun} the runs to look in
- * @param one {StyleRun} the run to match
+ * @param runs {list of RegionRun} the runs to look in
+ * @param one {RegionRun} the run to match
  * @return {int} the index, or `-1`
  */
-func openRunAt(runs as list of StyleRun, one as StyleRun) {
+func openRunAt(runs as list of RegionRun, one as RegionRun) {
     for (def i in 0..len($runs)) {
         if ($runs[$i].fromCol == $one.fromCol and
             $runs[$i].toCol == $one.toCol and
@@ -1047,11 +1047,11 @@ func sameStyle(a as Style, b as Style) {
 /**
  * One `<gnm:StyleRegion>` over a run of cells.
  *
- * @param one {StyleRun} the run
+ * @param one {RegionRun} the run
  * @param toRow {int} the last row it covers
  * @return {string} the region element
  */
-func gnumericRegionMarkup(one as StyleRun, toRow as int) {
+func gnumericRegionMarkup(one as RegionRun, toRow as int) {
     def attrs as map of string to string init {
         "startCol": convert.toString($one.fromCol),
         "startRow": convert.toString($one.fromRow),

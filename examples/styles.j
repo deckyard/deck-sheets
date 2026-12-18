@@ -62,7 +62,7 @@ $s = sheet.setAreaStyle($s, "C2:C4", sheet.withFormat(sheet.style(), "yyyy-mm-dd
 
 def wb as sheet.Workbook init sheet.addSheet(sheet.newWorkbook(), $s);
 
-io.printf("%d distinct styles for %d styled cells\n", len($s.styles) - 1, len($s.cellStyles));
+io.printf("%d distinct styles for %d styled cells\n", len($s.styles) - 1, sheet.styledCount($s));
 
 for (def ext in [".ods", ".xlsx"]) {
     def target as string init path.join($dir, "report" + $ext);

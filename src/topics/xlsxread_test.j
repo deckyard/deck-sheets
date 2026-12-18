@@ -478,3 +478,75 @@ func testThePackedSharedTableSpansChunks() {
     testing.assertEqual(sharedString($table, convert.toString(len($entries))), "");
     testing.assertEqual(sharedString($table, "-1"), "");
 }
+
+func testAColumnStyledAlikeReadsAsOneRun() {
+    # How a spreadsheet application saves a styled list: every cell of a
+    # column points at the same `cellXfs` entry. The model keeps one run per
+    # column, not one entry per cell.
+    def rows as list of string init [];
+    for (def r in 1..201) {
+        def n as string init convert.toString($r);
+        $rows[] = "<row r=\"" + $n + "\"><c r=\"A" + $n + "\" s=\"1\" t=\"inlineStr\">" +
+            "<is><t>a</t></is></c><c r=\"B" + $n + "\" s=\"2\"><v>1</v></c></row>";
+    }
+    def wb as Workbook init readXlsx(xlsxContainer({
+        "xl/workbook.xml": "<workbook xmlns:r=\"r\"><sheets>" +
+            "<sheet name=\"S\" r:id=\"rId1\"/></sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": "<Relationships>" +
+            "<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>" +
+            "<Relationship Id=\"rId2\" Target=\"styles.xml\"/></Relationships>",
+        "xl/styles.xml": "<styleSheet><fonts count=\"2\"><font/><font><b/></font></fonts>" +
+            "<cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\"/>" +
+            "<xf numFmtId=\"4\"/></cellXfs></styleSheet>",
+        "xl/worksheets/sheet1.xml": "<worksheet><sheetData>" + strings.join($rows, "") +
+            "</sheetData></worksheet>"
+    }));
+    def s as Sheet init sheetByName($wb, "S");
+    testing.assertEqual(styledCount($s), 400);
+    testing.assertEqual(len($s.styleRuns[0]), 1);
+    testing.assertEqual(len($s.styleRuns[1]), 1);
+    testing.assertTrue(styleAt($s, "A200").bold);
+    testing.assertEqual(styleAt($s, "B200").format, "#,##0.00");
+    testing.assertEqual(cellCount($s), 400);
+}
+
+func testCellsOfARowWrittenOutOfOrderAllRead() {
+    # Nothing in the format says a row lists its cells left to right.
+    def s as Sheet init sheetByName(
+        readXlsx(xlsxOneSheet("<row r=\"1\">" +
+            "<c r=\"C1\"><v>3</v></c><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c>" +
+            "</row><row r=\"1\"><c r=\"D1\"><v>4</v></c></row>")),
+        "Sheet1");
+    testing.assertEqual($s.cellRows[0].cols, [0, 1, 2, 3]);
+    testing.assertEqual(asNumber(cell($s, "A1")), 1.0);
+    testing.assertEqual(asNumber(cell($s, "D1")), 4.0);
+}
+
+func testCrLfInXlsxTextReadsAsLf() {
+    # The XML end-of-line rule, in a shared string, an inline string and the
+    # streaming reader alike. A CR written as `&#13;` is kept.
+    def raw as bytes init xlsxContainer({
+        "xl/workbook.xml": "<workbook xmlns:r=\"r\"><sheets>" +
+            "<sheet name=\"S\" r:id=\"rId1\"/></sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": "<Relationships>" +
+            "<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>" +
+            "<Relationship Id=\"rId2\" Target=\"sharedStrings.xml\"/></Relationships>",
+        "xl/sharedStrings.xml": "<sst><si><t>Unit \r\nprice</t></si>" +
+            "<si><r><t>a\r</t></r><r><t>b</t></r></si></sst>",
+        "xl/worksheets/sheet1.xml": "<worksheet><sheetData><row r=\"1\">" +
+            "<c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c>" +
+            "<c r=\"C1\" t=\"inlineStr\"><is><t>x\r\ny</t></is></c>" +
+            "<c r=\"D1\" t=\"inlineStr\"><is><t>kept&#13;\nhere</t></is></c>" +
+            "</row></sheetData></worksheet>"
+    });
+    def want as list of string init ["Unit \nprice", "a\nb", "x\ny", "kept\r\nhere"];
+    def s as Sheet init sheetByName(readXlsx($raw), "S");
+    def got as list of string init [];
+    for (def v in row($s, 0)) {
+        $got[] = asString($v);
+    }
+    testing.assertEqual($got, $want);
+    def rd as RowReader init openRowsFromBytes($raw, Format.Xlsx, "S");
+    $rd = nextRow($rd);
+    testing.assertEqual(rowStrings($rd), $want);
+}

@@ -116,32 +116,39 @@ export func recalculate(wb as Workbook, sheetName as string) {
     def which as int init sheetIndexOf($wb, $sheetName);
     # And one resolution pass for the whole sheet, so a cell that several
     # others depend on is computed once rather than once per dependent.
+    def lines as list of int init lists.sort(maps.keys($wb.sheets[$which].cellRows));
     def seeds as list of string init [];
-    for (def key in maps.keys($wb.sheets[$which].cells)) {
-        $seeds[] = cellKey($sheetName, parseRef($key));
+    for (def r in $lines) {
+        for (def c in $wb.sheets[$which].cellRows[$r].cols) {
+            $seeds[] = cellKey($sheetName, Ref{row: $r, col: $c});
+        }
     }
     def work as Workbook init resolveFrom($wb, $sheetName, $seeds);
-    def cells as map of string to Value init {};
+    # Resolution replaces cells in place and adds none, so a formula's result
+    # sits at the same position in the working copy.
+    def cells as map of int to CellRow init $wb.sheets[$which].cellRows;
     def evaluated as int init 0;
     def failed as int init 0;
-    for (def key in maps.keys($wb.sheets[$which].cells)) {
-        def held as Value init $wb.sheets[$which].cells[$key];
-        match ($held) {
-            when Formula(f) {
-                def result as Value init $work.sheets[$which].cells[$key];
-                $cells[$key] = Value.Formula{source: $f.source, cached: asString($result)};
-                $evaluated = $evaluated + 1;
-                if (isErrorValue($result)) {
-                    $failed = $failed + 1;
-                }
+    for (def r in $lines) {
+        for (def i in 0..len($cells[$r].values)) {
+            if (not isFormula($cells[$r].values[$i])) {
+                continue;
             }
-            else { $cells[$key] = $held; }
+            def result as Value init $work.sheets[$which].cellRows[$r].values[$i];
+            $cells[$r].values[$i] = Value.Formula{
+                source: formulaSourceOf($cells[$r].values[$i]),
+                cached: asString($result)
+            };
+            $evaluated = $evaluated + 1;
+            if (isErrorValue($result)) {
+                $failed = $failed + 1;
+            }
         }
     }
     def out as Sheet init Sheet{
         name: $wb.sheets[$which].name,
-        cells: $cells,
-        cellStyles: $wb.sheets[$which].cellStyles,
+        cellRows: $cells,
+        styleRuns: $wb.sheets[$which].styleRuns,
         styles: $wb.sheets[$which].styles,
         rowCount: $wb.sheets[$which].rowCount,
         colCount: $wb.sheets[$which].colCount,
@@ -467,7 +474,8 @@ func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
         def found as CellFound init CellFound{
             ok: false,
             which: 0,
-            ref: "",
+            row: 0,
+            slot: -1,
             sheetName: $sheetName,
             source: ""
         };
@@ -475,10 +483,16 @@ func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
         if ($spot.ok and hasSheet($work, $spot.sheetName)) {
             $found.ok = true;
             $found.which = sheetIndexOf($work, $spot.sheetName);
-            $found.ref = cellRef($spot.at);
+            $found.row = $spot.at.row;
             $found.sheetName = $spot.sheetName;
-            if (maps.has($work.sheets[$found.which].cells, $found.ref)) {
-                $found.source = formulaSourceOf($work.sheets[$found.which].cells[$found.ref]);
+            if (maps.has($work.sheets[$found.which].cellRows, $found.row)) {
+                $found.slot = cellSlot(
+                    $work.sheets[$found.which].cellRows[$found.row].cols,
+                    $spot.at.col);
+            }
+            if ($found.slot >= 0) {
+                $found.source = formulaSourceOf(
+                    $work.sheets[$found.which].cellRows[$found.row].values[$found.slot]);
             }
         }
         def step as CellStep init stepFor($found, $sheetName, $done, $onStack);
@@ -489,7 +503,9 @@ func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
             continue;
         }
         if ($step.verdict == STEP_MARK) {
-            $work.sheets[$step.which].cells[$step.ref] = Value.Err{code: $step.code};
+            $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = Value.Err{
+                code: $step.code
+            };
             $done[$key] = true;
             $onStack[$key] = false;
             $high = $high - 1;
@@ -497,7 +513,9 @@ func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
         }
         if ($step.verdict == STEP_WAIT) {
             if ($resolved + len($step.waiting) > MAX_RESOLVED_CELLS) {
-                $work.sheets[$step.which].cells[$step.ref] = Value.Err{code: ERR_NUM};
+                $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = Value.Err{
+                    code: ERR_NUM
+                };
                 $done[$key] = true;
                 $high = $high - 1;
                 continue;
@@ -518,7 +536,7 @@ func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
             $step.tree,
             $work,
             Scope{sheetName: $step.sheetName, visiting: {}, depth: 0});
-        $work.sheets[$step.which].cells[$step.ref] = $value;
+        $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = $value;
         $done[$key] = true;
         $onStack[$key] = false;
         $high = $high - 1;
@@ -544,7 +562,8 @@ def const STEP_COMPUTE as string init "compute";
  *
  * @field verdict {string} one of the four `STEP_` constants
  * @field which {int} the sheet's index in the workbook
- * @field ref {string} the cell's key within that sheet
+ * @field row {int} the cell's zero-based row
+ * @field slot {int} the cell's position in that row's `CellRow`, `-1` when absent
  * @field sheetName {string} the sheet the cell's formula belongs to
  * @field code {string} the error to write, when the verdict is `STEP_MARK`
  * @field waiting {list of string} what to resolve first, for `STEP_WAIT`
@@ -553,7 +572,8 @@ def const STEP_COMPUTE as string init "compute";
 def struct CellStep {
     verdict as string,
     which as int,
-    ref as string,
+    row as int,
+    slot as int,
     sheetName as string,
     code as string,
     waiting as list of string,
@@ -580,7 +600,8 @@ func stepFor(
     def nothing as CellStep init CellStep{
         verdict: STEP_SKIP,
         which: 0,
-        ref: "",
+        row: 0,
+        slot: -1,
         sheetName: $sheetName,
         code: "",
         waiting: [],
@@ -591,7 +612,8 @@ func stepFor(
     }
     def step as CellStep init $nothing;
     $step.which = $found.which;
-    $step.ref = $found.ref;
+    $step.row = $found.row;
+    $step.slot = $found.slot;
     $step.sheetName = $found.sheetName;
     def source as string init $found.source;
     if ($source == "") {
@@ -633,14 +655,16 @@ func stepFor(
  *
  * @field ok {bool} whether the key names a cell on an existing sheet
  * @field which {int} the sheet's index
- * @field ref {string} the cell's key within the sheet
+ * @field row {int} the cell's zero-based row
+ * @field slot {int} the cell's position in that row's `CellRow`, `-1` when absent
  * @field sheetName {string} the sheet the cell belongs to
  * @field source {string} the formula's expression, or `""`
  */
 def struct CellFound {
     ok as bool,
     which as int,
-    ref as string,
+    row as int,
+    slot as int,
     sheetName as string,
     source as string
 };
@@ -865,13 +889,16 @@ func spanKeys(body as string, sheetName as string) {
  * @return {Value} the cell's value, or empty when it holds nothing
  */
 func cellInScope(book as Workbook, sheetName as string, at as Ref) {
-    def key as string init cellRef($at);
     for (def i in 0..len($book.sheets)) {
         if ($book.sheets[$i].name == $sheetName) {
-            if (maps.has($book.sheets[$i].cells, $key)) {
-                return $book.sheets[$i].cells[$key];
+            if (not maps.has($book.sheets[$i].cellRows, $at.row)) {
+                return Value.Empty;
             }
-            return Value.Empty;
+            def slot as int init cellSlot($book.sheets[$i].cellRows[$at.row].cols, $at.col);
+            if ($slot < 0) {
+                return Value.Empty;
+            }
+            return $book.sheets[$i].cellRows[$at.row].values[$slot];
         }
     }
     return Value.Empty;

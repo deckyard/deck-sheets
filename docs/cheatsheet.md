@@ -136,6 +136,7 @@ The zero value is `Empty`, which is also what an absent cell reads as.
 | `setAreaStyle(s as Sheet, ref as string, st as Style)` | One style across an area, in one copy of the sheet |
 | `clearCell(s as Sheet, at as string)` | Remove a cell's value; extent and style stay |
 | `cellCount(s as Sheet)` | How many cells are stored |
+| `styledCount(s as Sheet)` | How many cells carry a style other than the default |
 | `extent(s as Sheet)` | The area the cells span |
 | `row(s as Sheet, row as int)` | One row of values, padded to the sheet width |
 | `rows(s as Sheet)` | Every row, top to bottom |
@@ -160,18 +161,37 @@ The zero value is `Empty`, which is also what an absent cell reads as.
 
 ### `Sheet`
 
-Read and write cells through the functions above, not the maps: the keys are
-the canonical A1 spelling `cellRef` produces.
+Read and write cells through the functions above, not the tables: their
+shape is the model's internals.
 
 | Field | What it holds |
 | --- | --- |
 | `name as string` | sheet name |
-| `cells as map of string to Value` | non-empty cells, keyed by A1 |
-| `cellStyles as map of string to int` | style index per cell, keyed by A1 |
+| `cellRows as map of int to CellRow` | non-empty cells, by zero-based row |
+| `styleRuns as map of int to list of StyleRun` | styled runs of rows, by zero-based column |
 | `styles as list of Style` | interned styles, index 0 the default |
 | `rowCount as int` | one past the highest row index used |
 | `colCount as int` | one past the highest column index used |
 | `layout as SheetLayout` | column widths and frozen panes |
+
+### `CellRow`
+
+One row's cells in `Sheet.cellRows`.
+
+| Field | What it holds |
+| --- | --- |
+| `cols as list of int` | the row's zero-based columns that hold a value, ascending |
+| `values as list of Value` | the value in each of those columns, never `Empty` |
+
+### `StyleRun`
+
+Rows of one column in `Sheet.styleRuns` that share a style.
+
+| Field | What it holds |
+| --- | --- |
+| `first as int` | the run's first zero-based row |
+| `last as int` | its last row, inclusive |
+| `index as int` | the style's index in `styles`, never 0 |
 
 ### `SheetLayout`
 
@@ -316,6 +336,16 @@ cursor takes constant time per chunk. Opaque.
 | `readXlsx(raw as bytes)` | Read an XLSX container |
 | `writeXlsx(wb as Workbook)` | Write an XLSX container |
 | `patchXlsx(raw as bytes, sheetName as string, changes as map of string to Value)` | Set cells of an existing file, every other byte left as it was |
+| `patchXlsxCells(raw as bytes, sheetName as string, changes as map of string to CellPatch)` | The same, each change optionally in a number format of its own |
+
+### `CellPatch`
+
+One change for `patchXlsxCells`.
+
+| Field | What it holds |
+| --- | --- |
+| `value as Value` | what goes into the cell |
+| `format as string` | a number format code (`"yyyy-mm-dd"`, `"@"`), `"General"`, or `""` to keep the cell's own |
 
 ## Gnumeric
 

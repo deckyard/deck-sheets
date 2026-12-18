@@ -87,13 +87,13 @@ Reading one entry of a map held in a struct in a list in a struct:
 
 | shape | cost of one read |
 |---|---|
-| `$sc.book.sheets[$i].cells[$key]`: index the chain in place | no copy |
-| `f($sc.book.sheets[$i], $key)`: pass the sheet to a helper | copies the sheet |
-| `def s as Sheet init $sc.book.sheets[$i]`, then index `$s` | copies the sheet |
-| `def held as map init $s.cells`, then index `$held` | copies the map |
+| `$book.sheets[$i].cellRows[$r].values[$k]`: index the chain in place | no copy |
+| `f($book.sheets[$i], $key)`: pass the sheet to a helper | copies the sheet |
+| `def s as Sheet init $book.sheets[$i]`, then index `$s` | copies the sheet |
+| `def held as map init $s.cellRows`, then index `$held` | copies the map |
 
-Writing, `$work.sheets[0].cells[$key] = $v` mutates a local in place without a
-copy, while `$acc = setOne($acc, $key, $v)`, a setter returning a fresh value,
+Writing, `$work.sheets[0].cellRows[$r].values[$k] = $v` mutates a local in
+place without a copy, while `$acc = setOne($acc, $key, $v)`, a setter returning a fresh value,
 copies the map on every write.
 
 **Binding or passing a compound value copies it; indexing through it does
@@ -110,6 +110,37 @@ where indexing would do makes every range quadratic. In the evaluator:
 
 `recalculate` builds its result map once. `SUM` and recalculation are both
 linear.
+
+## The model's tables
+
+A map entry costs several times a list entry, whatever its key. 138,800
+short text cells (5,552 rows of 25), RSS over an empty program's 65 MiB, on
+0.30.0: keyed by A1 50 MiB, by an int 38 MiB, as `map of int to CellRow`
+(a row's columns and values as two lists) 15 MiB, as one list 3 MiB.
+
+So a sheet holds its cells by row (`cellRows`) and its styles as runs of rows
+per column (`styleRuns`): Excel styles a column alike, one run where a
+per-cell index was one map entry per cell. The XLSX reader fills both a row
+at a time, in place; collecting the sheet's cells and styles as lists first
+held more than the model. Max RSS of `open` plus `rows`, every cell styled:
+
+| cells | before | after | `openRows` |
+|---|---|---|---|
+| 694 x 25 | 74-77 MiB | 69-77 MiB | 67-77 MiB |
+| 5,552 x 25 | 336-360 MiB | 141-155 MiB | 125-133 MiB |
+
+At 694 rows the interpreter and the deck's code (about 70 MiB) are most of
+it. `sheetOf` of the larger sheet went from 138 to 89 MiB, with
+`setAreaStyle` over every cell from 178 to 119 MiB.
+
+## The streaming cursor across modules
+
+From another module, a call whose body binds the cursor to a local copies
+the whole cursor on every call. `hasRow` did, for the rare widening path,
+which is now its own function. 694 rows read with `hasRow`, `nextRow`,
+`rowValues` and `rowNumber` from another module copied 52.8 MiB before (45 MiB
+in `hasRow`) and 8.1 MiB after; 5,552 rows 444.5 and 66.7 MiB. What is left
+is linear: each row's values, and the window refills.
 
 ## Iterative resolution
 

@@ -179,3 +179,19 @@ func testAnUnfrozenOdsHasNoSettingsPart() {
     def raw as bytes init writeOds(addSheet(newWorkbook(), sheetOf("S", [[text("a")]])));
     testing.assertFalse(maps.has(unzip($raw), "settings.xml"));
 }
+
+func testAFrozenPaneSelectsItsFirstScrollingCell() {
+    # Excel writes the active cell and its range on the pane's selection.
+    def s as Sheet init freezePanes(sheetOf("S", [[text("a")]]), 1, 0);
+    def raw as bytes init writeXlsx(addSheet(newWorkbook(), $s));
+    def doc as string init encoding.decode("utf-8", unzip($raw)["xl/worksheets/sheet1.xml"]);
+    testing.assertTrue(strings.contains(
+        $doc,
+        "<selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/>"));
+    $s = freezePanes($s, 2, 3);
+    $raw = writeXlsx(addSheet(newWorkbook(), $s));
+    $doc = encoding.decode("utf-8", unzip($raw)["xl/worksheets/sheet1.xml"]);
+    testing.assertTrue(strings.contains(
+        $doc,
+        "<selection pane=\"bottomRight\" activeCell=\"D3\" sqref=\"D3\"/>"));
+}

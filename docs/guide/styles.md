@@ -35,16 +35,18 @@ A colour that is not six hexadecimal digits throws.
 
 ## Interning
 
-A sheet holds a table of its distinct styles and a per-cell index into it, as
-both file formats do:
+A sheet holds a table of its distinct styles, as both file formats do, and
+each column a list of runs of rows that share one. A column styled alike from
+top to bottom costs one run, however long it is:
 
 ```jennifer
 $s = sheet.setAreaStyle($s, "A1:A1000", $header);
-len($s.styles);       # 2: the default, plus the header
-len($s.cellStyles);   # 1000
+len($s.styles);            # 2: the default, plus the header
+sheet.styledCount($s);     # 1000 cells, held as one run
 ```
 
-Use `setAreaStyle` for more than a few cells. `setStyle` copies the sheet on
+Use `setAreaStyle` for more than a few cells: its cost follows the area's
+width, not its size. `setStyle` copies the sheet on
 every call, the same cost as building a sheet with `setRow`; see
 [The cell model](model.md#bulk-access).
 

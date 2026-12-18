@@ -484,7 +484,7 @@ func testStylesAreInterned() {
     $s = setAreaStyle($s, "A1:A100", $st);
     # The default plus the one style.
     testing.assertEqual(len($s.styles), 2);
-    testing.assertEqual(len($s.cellStyles), 100);
+    testing.assertEqual(styledCount($s), 100);
     testing.assertTrue(styleAt($s, "A50").bold);
 }
 
@@ -501,16 +501,17 @@ func testSettingTheDefaultStyleRemovesIt() {
     def s as Sheet init newSheet("S");
     $s = setStyle($s, "A1", withBold(style(), true));
     $s = setStyle($s, "A1", style());
-    testing.assertEqual(len($s.cellStyles), 0);
+    testing.assertEqual(styledCount($s), 0);
+    testing.assertEqual(len($s.styleRuns), 0);
     testing.assertTrue(isPlain(styleAt($s, "A1")));
 }
 
 func testSetAreaStyleCanClearAnArea() {
     def s as Sheet init newSheet("S");
     $s = setAreaStyle($s, "A1:C3", withBold(style(), true));
-    testing.assertEqual(len($s.cellStyles), 9);
+    testing.assertEqual(styledCount($s), 9);
     $s = setAreaStyle($s, "A1:B2", style());
-    testing.assertEqual(len($s.cellStyles), 5);
+    testing.assertEqual(styledCount($s), 5);
     testing.assertTrue(isPlain(styleAt($s, "A1")));
     testing.assertTrue(styleAt($s, "C3").bold);
 }
@@ -554,7 +555,7 @@ func testStyleAtRefReadsByZeroBasedRowAndColumn() {
 
 func testStyleAtRefReadsADanglingIndexAsTheDefault() {
     def s as Sheet init newSheet("S");
-    $s.cellStyles["A1"] = 99;
+    $s.styleRuns[0] = [StyleRun{first: 0, last: 0, index: 99}];
     testing.assertTrue(isPlain(styleAtRef($s, ref(0, 0))));
 }
 
@@ -616,4 +617,121 @@ func testEditingASheetKeepsItsLayout() {
     $s = setRow($s, 2, [number(1.0)]);
     testing.assertEqual(columnWidth($s, "C"), 12.0);
     testing.assertEqual($s.layout.frozenRows, 1);
+}
+
+func testACellIsStoredInItsRowNotByItsA1Name() {
+    def s as Sheet init sheetOf("S", [[text("a"), Value.Empty, text("c")]]);
+    testing.assertEqual(len($s.cellRows), 1);
+    testing.assertEqual($s.cellRows[0].cols, [0, 2]);
+    testing.assertEqual(cellCount($s), 2);
+}
+
+func testCellsSetOutOfOrderReadBackInColumnOrder() {
+    def s as Sheet init newSheet("S");
+    $s = setCell($s, "C1", text("c"));
+    $s = setCell($s, "A1", text("a"));
+    $s = setCell($s, "B1", text("b"));
+    $s = setCell($s, "A1", text("again"));
+    testing.assertEqual($s.cellRows[0].cols, [0, 1, 2]);
+    testing.assertEqual(firstRowText($s), ["again", "b", "c"]);
+    $s = clearCell($s, "B1");
+    testing.assertEqual($s.cellRows[0].cols, [0, 2]);
+    $s = clearCell($s, "A1");
+    $s = clearCell($s, "C1");
+    testing.assertEqual(len($s.cellRows), 0);
+    testing.assertEqual(cellCount($s), 0);
+}
+
+/**
+ * The first row of a sheet as text.
+ *
+ * @param s {Sheet} the sheet
+ * @return {list of string} the row's values
+ */
+func firstRowText(s as Sheet) {
+    def out as list of string init [];
+    for (def v in row($s, 0)) {
+        $out[] = asString($v);
+    }
+    return $out;
+}
+
+func testSheetFromKeepsTheLastOfTwoCellsAtOnePlace() {
+    # A damaged file can name a cell twice; the later one wins, as it did
+    # when the cells were a map.
+    def s as Sheet init sheetFrom(
+        "S",
+        [
+            Placed{at: ref(0, 2), value: text("first")},
+            Placed{at: ref(0, 0), value: text("left")},
+            Placed{at: ref(0, 2), value: text("second")}
+        ]);
+    testing.assertEqual(asString(cell($s, "C1")), "second");
+    testing.assertEqual(asString(cell($s, "A1")), "left");
+    testing.assertEqual(cellCount($s), 2);
+}
+
+func testSetRowKeepsTheCellsRightOfIt() {
+    def s as Sheet init sheetOf("S", [[text("a"), text("b"), text("c"), text("d")]]);
+    $s = setRow($s, 0, [text("x"), Value.Empty]);
+    testing.assertEqual($s.cellRows[0].cols, [0, 2, 3]);
+    testing.assertEqual(asString(cell($s, "A1")), "x");
+    testing.assertTrue(isEmpty(cell($s, "B1")));
+    testing.assertEqual(asString(cell($s, "D1")), "d");
+}
+
+func testAStyledAreaIsOneRunPerColumn() {
+    # Its cost follows the width: a thousand rows are one run, not a
+    # thousand entries.
+    def s as Sheet init newSheet("S");
+    $s = setAreaStyle($s, "A1:C1000", withBold(style(), true));
+    testing.assertEqual(len($s.styleRuns), 3);
+    testing.assertEqual(len($s.styleRuns[1]), 1);
+    testing.assertEqual(styledCount($s), 3000);
+}
+
+func testRestylingTheMiddleOfARunSplitsIt() {
+    def bold as Style init withBold(style(), true);
+    def s as Sheet init newSheet("S");
+    $s = setAreaStyle($s, "A1:A10", $bold);
+    $s = setStyle($s, "A5", withItalic(style(), true));
+    testing.assertEqual(len($s.styleRuns[0]), 3);
+    testing.assertTrue(styleAt($s, "A4").bold);
+    testing.assertTrue(styleAt($s, "A5").italic);
+    testing.assertTrue(styleAt($s, "A6").bold);
+    testing.assertTrue(isPlain(styleAt($s, "A11")));
+    # Giving it back the run's style joins the three again.
+    $s = setStyle($s, "A5", $bold);
+    testing.assertEqual(len($s.styleRuns[0]), 1);
+    testing.assertEqual($s.styleRuns[0][0].first, 0);
+    testing.assertEqual($s.styleRuns[0][0].last, 9);
+}
+
+func testClearingTheEndsOfARunTrimsIt() {
+    def s as Sheet init newSheet("S");
+    $s = setAreaStyle($s, "B2:B9", withBold(style(), true));
+    $s = setAreaStyle($s, "B1:B3", style());
+    $s = setAreaStyle($s, "B8:B20", style());
+    testing.assertEqual(len($s.styleRuns[1]), 1);
+    testing.assertEqual($s.styleRuns[1][0].first, 3);
+    testing.assertEqual($s.styleRuns[1][0].last, 6);
+    testing.assertEqual(styledCount($s), 4);
+}
+
+func testRunsWithSplicesEveryOverlap() {
+    def runs as list of StyleRun init [
+        StyleRun{first: 0, last: 2, index: 1},
+        StyleRun{first: 4, last: 6, index: 2},
+        StyleRun{first: 8, last: 9, index: 1}
+    ];
+    def got as list of StyleRun init runsWith($runs, 2, 8, 3);
+    testing.assertEqual(len($got), 3);
+    testing.assertEqual([$got[0].first, $got[0].last, $got[0].index], [0, 1, 1]);
+    testing.assertEqual([$got[1].first, $got[1].last, $got[1].index], [2, 8, 3]);
+    testing.assertEqual([$got[2].first, $got[2].last, $got[2].index], [9, 9, 1]);
+    testing.assertEqual(runIndexAt($got, 5), 3);
+    testing.assertEqual(runIndexAt($got, 10), 0);
+    # Past every run, and before every run.
+    testing.assertEqual(len(runsWith($runs, 20, 21, 1)), 4);
+    testing.assertEqual(runsWith($runs, 0, 0, 2)[0].index, 2);
 }

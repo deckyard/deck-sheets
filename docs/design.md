@@ -31,8 +31,8 @@ Out of scope:
 
 - **One model for every format.** `Value` is an enum (`Empty`, `Text`,
   `Number`, `Bool`, `Stamp`, `Formula{source, cached}`, `Err{code}`); a
-  `Sheet` holds a sparse map of cells keyed by canonical A1, interned
-  styles and its size; a `Workbook` is its sheets plus the 1900/1904 date
+  `Sheet` holds its cells sparsely by row, interned styles as runs of
+  rows per column, and its size; a `Workbook` is its sheets plus the 1900/1904 date
   system. A conversion is a read and a write, and nothing in between knows
   which format the workbook came from.
 - **Formulas are stored in A1.** The ODS reader translates OpenFormula to
@@ -99,7 +99,12 @@ Out of scope:
   workbook from another application keeps what the model cannot hold. Text
   goes in inline to leave the shared strings untouched; a change that would
   break another cell (a shared formula's anchor, an array formula) or show
-  wrong (a date without a date format) is refused. It is XLSX only: an ODS
+  wrong (a date without a date format) is refused. A change can bring a
+  number format: the cell's `cellXfs` entry is copied with another
+  `numFmtId`, once per distinct pair, which is the least change to
+  `styles.xml` that shows it. A changed cell is found by a byte search for
+  its `r` attribute and only that cell is read, so a patch costs the rows it
+  walks, not the cells in them. It is XLSX only: an ODS
   cell's place in its row depends on repeat runs, which patching would have
   to split.
 - **ODS repeat runs are clamped, not refused.** Empty runs only advance the

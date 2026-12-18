@@ -925,50 +925,129 @@ func readXlsxSheet(
     if ($name == "") {
         $name = "Sheet";
     }
-    def placed as list of Placed init [];
-    def styled as list of StyledXf init [];
     def path as string init sheetPartPath($parts, $targets, $entry);
     if ($path == "") {
         # Damage, not bad data: a workbook naming a part that is not in the
         # container still has its other sheets, so this one comes back empty
         # rather than taking the file down with it.
-        return sheetFrom($name, $placed);
+        return sheetFrom($name, []);
     }
     def src as bytes init $parts[$path];
     def root as Node init rootNode($src);
-    if (not isNode($root)) {
-        return sheetFrom($name, $placed);
+    def sheetData as Node init missingNode();
+    if (isNode($root)) {
+        $sheetData = childNamed($src, $root, "sheetData");
     }
-    def sheetData as Node init childNamed($src, $root, "sheetData");
     if (not isNode($sheetData)) {
-        return sheetFrom($name, $placed);
+        return sheetFrom($name, []);
     }
-    def namespaces as map of string to string init sheetPrefixes($src, $root, $sheetData);
     def look as XlsxLookups init XlsxLookups{
         shared: $shared,
         cellStyles: $cellStyles,
         dateStyles: $dateStyles,
         date1904: $date1904
     };
+    return xlsxSheetRows($name, $src, $root, $sheetData, $look);
+}
+
+/**
+ * Read a worksheet's rows into a sheet.
+ *
+ * @param name {string} the sheet name
+ * @param src {bytes} the worksheet part
+ * @param root {Node} the `<worksheet>` element
+ * @param sheetData {Node} the `<sheetData>` element
+ * @param look {XlsxLookups} the workbook's shared strings and styles
+ * @return {Sheet} the sheet
+ * @throws {Error} kind "limit" when there are too many cells
+ */
+func xlsxSheetRows(
+    name as string,
+    src as bytes,
+    root as Node,
+    sheetData as Node,
+    look as XlsxLookups) {
+    def namespaces as map of string to string init sheetPrefixes($src, $root, $sheetData);
+    # Each row's cells and styles go straight into the sheet's tables, which
+    # are kept local and grown in place, rather than collected for the whole
+    # sheet first: the collected lists held more than the model.
+    def cells as map of int to CellRow init {};
+    def runs as map of int to list of StyleRun init {};
+    def table as list of Style init defaultStyleTable();
+    def interned as map of int to int init {};
+    def count as int init 0;
+    def rowCount as int init 0;
+    def colCount as int init 0;
     def rowIndex as int init 0;
     def rowNode as Node init nextChild($src, $sheetData.openEnd, $sheetData.innerEnd);
     while (isNode($rowNode)) {
-        if (localName($rowNode.name) == "row") {
-            $rowIndex = xlsxRowIndex($src, $rowNode, $rowIndex);
-            def cells as RowCells init readXlsxRow($src, $rowNode, $rowIndex, $namespaces, $look);
-            for (def p in $cells.placed) {
-                $placed[] = $p;
-            }
-            for (def one in $cells.styled) {
-                $styled[] = $one;
-            }
-            $rowIndex = $rowIndex + 1;
+        if (localName($rowNode.name) != "row") {
+            $rowNode = nextChild($src, $rowNode.end, $sheetData.innerEnd);
+            continue;
         }
+        $rowIndex = xlsxRowIndex($src, $rowNode, $rowIndex);
+        def got as RowCells init readXlsxRow($src, $rowNode, $rowIndex, $namespaces, $look);
+        $count = $count + len($got.placed);
+        checkSheetCells($name, $count);
+        for (def p in $got.placed) {
+            def r as int init $p.at.row;
+            def c as int init $p.at.col;
+            if (not onGrid($p.at)) {
+                continue;
+            } elseif (not maps.has($cells, $r)) {
+                $cells[$r] = CellRow{cols: [$c], values: [$p.value]};
+            } elseif ($cells[$r].cols[len($cells[$r].cols) - 1] < $c) {
+                $cells[$r].cols[] = $c;
+                $cells[$r].values[] = $p.value;
+            } else {
+                $cells[$r] = rowWithCell($cells[$r], $c, $p.value);
+            }
+            $rowCount = math.max($rowCount, $r + 1);
+            $colCount = math.max($colCount, $c + 1);
+        }
+        for (def one in $got.styled) {
+            def r as int init $one.at.row;
+            def c as int init $one.at.col;
+            if (not onGrid($one.at)) {
+                continue;
+            }
+            # Each distinct `cellXfs` entry is interned once.
+            if (not maps.has($interned, $one.xf)) {
+                $interned[$one.xf] = styleIndexIn($table, $look.cellStyles[$one.xf]);
+            }
+            if ($interned[$one.xf] < 0) {
+                $table[] = $look.cellStyles[$one.xf];
+                $interned[$one.xf] = len($table) - 1;
+            }
+            def pick as int init $interned[$one.xf];
+            def n as int init 0;
+            if (maps.has($runs, $c)) {
+                $n = len($runs[$c]);
+            }
+            if ($n == 0) {
+                $runs[$c] = [StyleRun{first: $r, last: $r, index: $pick}];
+            } elseif ($runs[$c][$n - 1].last == $r - 1 and $runs[$c][$n - 1].index == $pick) {
+                $runs[$c][$n - 1].last = $r;
+            } elseif ($runs[$c][$n - 1].last < $r) {
+                $runs[$c][] = StyleRun{first: $r, last: $r, index: $pick};
+            } else {
+                $runs[$c] = runsWith($runs[$c], $r, $r, $pick);
+            }
+            $rowCount = math.max($rowCount, $r + 1);
+            $colCount = math.max($colCount, $c + 1);
+        }
+        $rowIndex = $rowIndex + 1;
         $rowNode = nextChild($src, $rowNode.end, $sheetData.innerEnd);
     }
-    def out as Sheet init xfSheetFrom($name, $placed, $styled, $cellStyles);
-    $out.layout = readXlsxLayout($src, $root, $out.colCount);
-    return $out;
+    return Sheet{
+        name: $name,
+        cellRows: $cells,
+        styleRuns: $runs,
+        styles: $table,
+        rowCount: $rowCount,
+        colCount: $colCount,
+        layout: readXlsxLayout($src, $root, $colCount)
+    };
 }
 
 /**
@@ -1086,58 +1165,6 @@ def struct StyledXf {
  */
 func isStyledXf(cellStyles as list of Style, xf as int) {
     return $xf > 0 and $xf < len($cellStyles) and not isPlain($cellStyles[$xf]);
-}
-
-/**
- * Build a sheet from placed cells and the `cellXfs` entries they point at.
- *
- * As {@link styledSheetFrom}, but each distinct entry is interned once and
- * the cells take its index.
- *
- * @param name {string} the sheet name
- * @param placed {list of Placed} the cells
- * @param styled {list of StyledXf} the styled cells
- * @param cellStyles {list of Style} one style per `cellXfs` entry
- * @return {Sheet} the sheet
- * @throws {Error} kind "sheets" when the name is unusable; kind "limit" when there are too many
- *   cells
- */
-func xfSheetFrom(
-    name as string,
-    placed as list of Placed,
-    styled as list of StyledXf,
-    cellStyles as list of Style) {
-    def out as Sheet init sheetFrom($name, $placed);
-    if (len($styled) == 0) {
-        return $out;
-    }
-    def table as list of Style init $out.styles;
-    def indices as map of string to int init $out.cellStyles;
-    def local as map of string to int init {};
-    def rowCount as int init $out.rowCount;
-    def colCount as int init $out.colCount;
-    for (def one in $styled) {
-        if (not onGrid($one.at)) {
-            continue;
-        }
-        def key as string init convert.toString($one.xf);
-        if (not maps.has($local, $key)) {
-            def index as int init styleIndexIn($table, $cellStyles[$one.xf]);
-            if ($index < 0) {
-                $table[] = $cellStyles[$one.xf];
-                $index = len($table) - 1;
-            }
-            $local[$key] = $index;
-        }
-        $indices[cellRef($one.at)] = $local[$key];
-        $rowCount = math.max($rowCount, $one.at.row + 1);
-        $colCount = math.max($colCount, $one.at.col + 1);
-    }
-    $out.styles = $table;
-    $out.cellStyles = $indices;
-    $out.rowCount = $rowCount;
-    $out.colCount = $colCount;
-    return $out;
 }
 
 /**
