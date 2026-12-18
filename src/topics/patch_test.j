@@ -223,3 +223,174 @@ func testPatchingWhatThisDeckWroteReadsBackTheSame() {
     testing.assertEqual(cell($back, "A2"), text("b"));
     testing.assertEqual($back.layout, $s.layout);
 }
+
+func testADateWithADateFormatGoesIntoAGeneralCell() {
+    # B3 has entry 2 (numFmtId 2). The change brings its own format, so the
+    # cell gets a copy of entry 2 with only the number format replaced.
+    def at as time.Time init time.fromIso("2026-11-23T00:00:00Z");
+    def after as bytes init patchXlsxCells(
+        patchFixture(PATCH_ROWS),
+        "S",
+        {
+            "B3": CellPatch{value: date($at), format: "yyyy-mm-dd"},
+            "D2": CellPatch{value: date($at), format: "yyyy-mm-dd"}
+        });
+    def styles as string init memberText($after, "xl/styles.xml");
+    testing.assertEqual(
+        $styles,
+        "<styleSheet><numFmts count=\"1\">" +
+            "<numFmt numFmtId=\"164\" formatCode=\"yyyy-mm-dd\"/></numFmts>" +
+            "<cellXfs count=\"5\"><xf numFmtId=\"0\"/>" +
+            "<xf numFmtId=\"14\" applyNumberFormat=\"1\"/><xf numFmtId=\"2\"/>" +
+            "<xf numFmtId=\"164\" applyNumberFormat=\"1\"/>" +
+            "<xf numFmtId=\"164\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>");
+    def sheet as string init memberText($after, "xl/worksheets/sheet1.xml");
+    # In row-major order: D2, a new cell, gets entry 0's copy, B3 entry 2's.
+    testing.assertTrue(strings.contains($sheet, "<c r=\"D2\" s=\"3\"><v>46349</v></c>"));
+    testing.assertTrue(strings.contains($sheet, "<c r=\"B3\" s=\"4\"><v>46349</v></c>"));
+    def s as Sheet init sheetByName(readXlsx($after), "S");
+    testing.assertEqual(cell($s, "B3"), date($at));
+    testing.assertEqual(styleAt($s, "B3").format, "yyyy-mm-dd");
+    # The untouched cell next to it keeps the old entry.
+    testing.assertTrue(strings.contains($sheet, "<c r=\"B2\" s=\"2\"><v>3</v></c>"));
+}
+
+func testTextCanBeGivenTheTextFormat() {
+    # "@" is built-in 49, so <numFmts> is not touched.
+    def after as bytes init patchXlsxCells(
+        patchFixture(PATCH_ROWS),
+        "S",
+        {
+            "A2": CellPatch{value: text("01/12"), format: "@"},
+            "A3": CellPatch{value: text("01/13"), format: "@"}
+        });
+    def styles as string init memberText($after, "xl/styles.xml");
+    testing.assertFalse(strings.contains($styles, "numFmts"));
+    testing.assertTrue(strings.contains(
+        $styles,
+        "<cellXfs count=\"4\"><xf numFmtId=\"0\"/>" +
+            "<xf numFmtId=\"14\" applyNumberFormat=\"1\"/><xf numFmtId=\"2\"/>" +
+            "<xf numFmtId=\"49\" applyNumberFormat=\"1\"/></cellXfs>"));
+    def s as Sheet init sheetByName(readXlsx($after), "S");
+    testing.assertEqual(cell($s, "A3"), text("01/13"));
+    testing.assertEqual(styleAt($s, "A2").format, "@");
+}
+
+func testADerivedEntryKeepsEverythingButItsNumberFormat() {
+    def raw as bytes init xlsxContainer({
+        "xl/workbook.xml": "<workbook xmlns:r=\"r\"><sheets>" +
+            "<sheet name=\"S\" r:id=\"rId1\"/></sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": "<Relationships>" +
+            "<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>" +
+            "<Relationship Id=\"rId2\" Target=\"styles.xml\"/></Relationships>",
+        "xl/styles.xml": "<styleSheet><numFmts count=\"1\">" +
+            "<numFmt numFmtId=\"170\" formatCode=\"dd.mm.yyyy\"/></numFmts>" +
+            "<fonts count=\"2\"><font/><font><b/></font></fonts>" +
+            "<cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\"/>" +
+            "<xf numFmtId=\"0\" fontId=\"1\" applyFont=\"1\" applyNumberFormat=\"0\">" +
+            "<alignment wrapText=\"1\"/></xf></cellXfs></styleSheet>",
+        "xl/worksheets/sheet1.xml": "<worksheet><sheetData><row r=\"1\">" +
+            "<c r=\"A1\" s=\"1\"><v>1</v></c><c r=\"B1\" s=\"1\"><v>2</v></c>" +
+            "</row></sheetData></worksheet>"
+    });
+    def at as time.Time init time.fromIso("2026-11-23T00:00:00Z");
+    def after as bytes init patchXlsxCells(
+        $raw,
+        "S",
+        {
+            "A1": CellPatch{value: date($at), format: "dd.mm.yyyy"},
+            "B1": CellPatch{value: number(2.5), format: "0.000"}
+        });
+    def styles as string init memberText($after, "xl/styles.xml");
+    # The file's own dd.mm.yyyy is reused; 0.000 is new, past the highest id.
+    testing.assertTrue(strings.contains(
+        $styles,
+        "<numFmts count=\"2\">" +
+            "<numFmt numFmtId=\"170\" formatCode=\"dd.mm.yyyy\"/>" +
+            "<numFmt numFmtId=\"171\" formatCode=\"0.000\"/></numFmts>"));
+    testing.assertTrue(strings.contains(
+        $styles,
+        "<xf numFmtId=\"170\" applyNumberFormat=\"1\" fontId=\"1\" applyFont=\"1\">" +
+            "<alignment wrapText=\"1\"/></xf>"));
+    def s as Sheet init sheetByName(readXlsx($after), "S");
+    testing.assertTrue(styleAt($s, "A1").bold);
+    testing.assertTrue(styleAt($s, "A1").wrap);
+    testing.assertEqual(cell($s, "A1"), date($at));
+    testing.assertEqual(styleAt($s, "B1").format, "0.000");
+}
+
+func testWithoutAFormatADateIsStillRefusedAndSaysHowToGiveOne() {
+    testing.assertThrows("patchADateIntoAPlainCell", ERROR_KIND);
+    def message as string init "";
+    try {
+        patchADateIntoAPlainCell();
+    } catch (e) {
+        $message = $e.message;
+    }
+    testing.assertTrue(strings.contains($message, "patchXlsxCells"));
+}
+
+func testAFormatCodePastTheCapIsRefused() {
+    testing.assertThrows("patchWithAHugeFormat", ERROR_KIND);
+}
+
+func patchWithAHugeFormat() {
+    patchXlsxCells(
+        patchFixture(PATCH_ROWS),
+        "S",
+        {"B2": CellPatch{value: number(1.0), format: strings.replicate("0", MAX_FORMAT_CODE + 1)}});
+}
+
+func testAFormatNeedsAStylesPart() {
+    testing.assertThrows("patchAFormatWithoutStyles", ERROR_KIND);
+}
+
+func patchAFormatWithoutStyles() {
+    patchXlsxCells(
+        xlsxOneSheet("<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>"),
+        "",
+        {"A1": CellPatch{value: number(1.0), format: "0.00"}});
+}
+
+func testAStyleIndexTheStylesPartLacksIsRefused() {
+    testing.assertThrows("patchADanglingStyle", ERROR_KIND);
+}
+
+func patchADanglingStyle() {
+    patchXlsxCells(
+        patchFixture("<sheetData><row r=\"1\"><c r=\"A1\" s=\"9\"><v>1</v></c></row></sheetData>"),
+        "S",
+        {"A1": CellPatch{value: number(1.0), format: "0.00"}});
+}
+
+func testCellTagAtFindsOnlyACellsOwnReference() {
+    def src as bytes init encoding.encode(
+        "utf-8",
+        "<row r=\"1\">" +
+            "<c r=\"A1\" t=\"inlineStr\"><is><t>see r=\"B1\"</t></is></c>" +
+            "<c s=\">\" r=\"C1\"><v>1</v></c><c r=\"D1\"><v>2</v></c></row>");
+    # Text that spells a reference is not a cell.
+    testing.assertEqual(cellTagAt($src, "B1", 0, len($src)), -1);
+    # An attribute value holding a `>` stops the walk back: the caller walks.
+    testing.assertEqual(cellTagAt($src, "C1", 0, len($src)), -1);
+    def d1 as int init cellTagAt($src, "D1", 0, len($src));
+    testing.assertEqual(byteText($src, $d1, $d1 + 9), "<c r=\"D1\"");
+    testing.assertEqual(cellTagAt($src, "A1", 0, len($src)), 11);
+}
+
+func testARowIsPatchedTheSameWhereverItsCellsAreFound() {
+    # B1 is found by its reference; C1 is new and falls to the walk, which
+    # also handles E1's cell, written without a reference after D1.
+    def rows as string init "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c>" +
+        "<c r=\"B1\"><v>2</v></c><c r=\"D1\"><v>4</v></c><c><v>5</v></c>" +
+        "<c r=\"F1\"><v>6</v></c></row></sheetData>";
+    def after as bytes init patchXlsx(
+        patchFixture($rows),
+        "S",
+        {"B1": number(20.0), "C1": number(30.0), "E1": number(50.0)});
+    testing.assertTrue(strings.contains(
+        memberText($after, "xl/worksheets/sheet1.xml"),
+        "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>20</v></c>" +
+            "<c r=\"C1\"><v>30</v></c><c r=\"D1\"><v>4</v></c><c r=\"E1\"><v>50</v></c>" +
+            "<c r=\"F1\"><v>6</v></c></row>"));
+}
