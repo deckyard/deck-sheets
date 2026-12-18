@@ -371,9 +371,23 @@ export func hasRow(r as RowReader) as bool {
     if (len($r.rest) == 0 or isWholeRow($rowNode)) {
         return isNode($rowNode);
     }
-    # The window ends before the next row does: look on in a widened copy,
-    # once per window, since this cursor cannot be handed back.
+    return hasRowPastWindow($r);
+}
+
+/**
+ * Whether a row is waiting that the window does not yet hold whole.
+ *
+ * The cursor cannot be handed back from {@link hasRow}, so this looks on in
+ * a widened copy, once per window. It is its own function because binding
+ * the cursor to a local anywhere in `hasRow` made every call copy it, once
+ * per row from another module.
+ *
+ * @param r {RowReader} the cursor, with `rest` not empty
+ * @return {bool} whether a row is waiting
+ */
+func hasRowPastWindow(r as RowReader) {
     def wider as RowReader init $r;
+    def rowNode as Node init peekRow($wider);
     while (len($wider.rest) > 0 and not isWholeRow($rowNode)) {
         $wider = widen($wider);
         $rowNode = peekRow($wider);
@@ -459,20 +473,19 @@ export func nextRow(r as RowReader) as RowReader {
         fail("there is no row left to read; test with hasRow first");
     }
     def rowIndex as int init $r.rowIndex + 1;
-    def values as list of Value init [];
+    # Updated in place and handed back: called as `$r = nextRow($r)` from a
+    # function, the cursor moves in and out without a copy. A new literal
+    # would copy `src` and `shared` out of the parameter for every row, and
+    # the values go straight into their field rather than through a local.
     match ($r.kind) {
         when Xlsx {
             $rowIndex = xlsxRowIndex($r.src, $rowNode, $r.rowIndex + 1);
-            $values = xlsxRowValues($r, $rowNode);
+            $r.values = xlsxRowValues($r, $rowNode);
         }
-        else { $values = odsRowValues($r, $rowNode); }
+        else { $r.values = odsRowValues($r, $rowNode); }
     }
-    # Updated in place and handed back: called as `$r = nextRow($r)` from a
-    # function, the cursor moves in and out without a copy. A new literal
-    # would copy `src` and `shared` out of the parameter for every row.
     $r.at = $rowNode.end;
     $r.rowIndex = $rowIndex;
-    $r.values = $values;
     return $r;
 }
 
