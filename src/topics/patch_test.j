@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for patch.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -123,7 +123,7 @@ func testNewCellsAndRowsGoInOrderAndGrowTheDimension() {
             [
                 date(fromSerial(45001.0, false)),
                 number(4.0),
-                Value.Formula{source: "", cached: "8"},
+                Value.Formula{source: "B3*2", cached: "8"},
                 empty()
             ],
             [empty(), boolean(true), empty(), empty()],
@@ -393,4 +393,31 @@ func testARowIsPatchedTheSameWhereverItsCellsAreFound() {
         "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>20</v></c>" +
             "<c r=\"C1\"><v>30</v></c><c r=\"D1\"><v>4</v></c><c r=\"E1\"><v>50</v></c>" +
             "<c r=\"F1\"><v>6</v></c></row>"));
+}
+
+func patchAControlCharacterIntoAFormula() {
+    patchXlsx(
+        patchFixture(PATCH_ROWS),
+        "S",
+        {"B2": formula("\"" + convert.fromCodepoint(1) + "\"", "")});
+}
+
+func testPatchingKeepsTextAnApplicationCanRead() {
+    def body as string init "a" + convert.fromCodepoint(1) + "_x0041_";
+    def after as bytes init patchXlsx(patchFixture(PATCH_ROWS), "S", {"D1": text($body)});
+    testing.assertEqual(cell(sheetByName(readXlsx($after), "S"), "D1"), text($body));
+    testing.assertThrows("patchAControlCharacterIntoAFormula", ERROR_KIND);
+}
+
+func testPatchingAFormulaWritesItsResultInItsType() {
+    def raw as bytes init patchXlsxCells(
+        patchFixture(PATCH_ROWS),
+        "S",
+        {
+            "D1": CellPatch{value: formula("1=1", "TRUE"), format: ""},
+            "E1": CellPatch{value: formula("TODAY()", "2026-10-02"), format: "yyyy-mm-dd"}
+        });
+    def part as string init firstSheetPart($raw);
+    testing.assertTrue(strings.contains($part, '<c r="D1" t="b"><f>1=1</f><v>1</v></c>'));
+    testing.assertTrue(strings.contains($part, "<f>TODAY()</f><v>46297</v>"));
 }

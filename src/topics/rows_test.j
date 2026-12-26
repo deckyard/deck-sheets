@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for rows.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -431,4 +431,27 @@ func testStreamingTimeGrowsLinearlyWithTheRows() {
     def once as int init bestStreamNanos(paddedRows(300));
     def twice as int init bestStreamNanos(paddedRows(600));
     testing.assertTrue($twice < $once * 5 // 2);
+}
+
+func testStreamedCellsOutOfOrderKeepTheirColumns() {
+    def raw as bytes init xlsxOneSheet("<row r=\"1\"><c r=\"B1\"><v>2</v></c>" +
+        "<c r=\"A1\"><v>1</v></c><c><v>3</v></c></row>");
+    testing.assertEqual(streamRows($raw, Format.Xlsx, ""), [["1", "3"]]);
+    assertStreamMatchesWholeRead($raw, Format.Xlsx);
+}
+
+func testStreamingDelimitedTextKeepsAControlCharacter() {
+    def body as string init "a" + convert.fromCodepoint(1) + ",b\n";
+    def raw as bytes init encoding.encode("utf-8", $body);
+    testing.assertEqual(len(streamRows($raw, Format.Csv, "")), 1);
+}
+
+func testATagInACommentDoesNotEndARow() {
+    def raw as bytes init xlsxOneSheet('<!-- </sheetData> --><row r="1"><!-- </row></c> -->' +
+        '<c r="A1" t="inlineStr"><is><t><![CDATA[x</t></is></c></row>]]></t></is></c>' +
+        '<c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c></row>');
+    testing.assertEqual(
+        rows(readXlsx($raw).sheets[0]),
+        [[text("x</t></is></c></row>"), number(2.0)], [number(3.0), Value.Empty]]);
+    assertStreamMatchesWholeRead($raw, Format.Xlsx);
 }

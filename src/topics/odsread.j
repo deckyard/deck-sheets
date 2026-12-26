@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the OpenDocument spreadsheet reader.
 # Spliced into sheets.j via include - not a standalone module.
@@ -15,7 +15,8 @@ export def const ODS_MIMETYPE as string init "application/vnd.oasis.opendocument
  * `table:number-columns-repeated="16384"` to pad a row out to the end of the
  * grid. Expanding those literally would turn a small file into millions of
  * cells, so a run of empty cells is skipped rather than materialised and only
- * a run carrying a value is expanded, up to this many.
+ * a run carrying a value or a style is expanded, up to this many. The cells
+ * after a run keep their place either way.
  */
 def const MAX_REPEAT as int init 4096;
 
@@ -220,7 +221,7 @@ func checkOdsMimetype(parts as map of string to bytes) {
     if (not maps.has($parts, "mimetype")) {
         return;
     }
-    def declared as string init strings.trim(encoding.decode("utf-8", $parts["mimetype"]));
+    def declared as string init strings.trim(partText($parts, "mimetype"));
     if ($declared != "" and $declared != ODS_MIMETYPE) {
         fail("the container declares the media type " + quoted($declared) +
             ", which is not an OpenDocument spreadsheet");
@@ -518,6 +519,17 @@ func odsBorderWeight(raw as string) {
 }
 
 /**
+ * The styles one row puts on the sheet.
+ *
+ * @field styles {list of Styled} the placements
+ * @field own {bool} whether a cell names a style itself, not only its column
+ */
+def struct RowStyles {
+    styles as list of Styled,
+    own as bool
+};
+
+/**
  * The styles one `<table:table-row>` puts on the sheet.
  *
  * @param src {bytes} the content part
@@ -526,7 +538,7 @@ func odsBorderWeight(raw as string) {
  * @param runLength {int} how many identical rows this element stands for
  * @param styles {map of string to Style} the document's cell styles by name
  * @param columnStyles {list of string} each column's default style name
- * @return {list of Styled} the styles the row places
+ * @return {RowStyles} the styles the row places
  */
 func readOdsRowStyles(
     src as bytes,
@@ -535,7 +547,7 @@ func readOdsRowStyles(
     runLength as int,
     styles as map of string to Style,
     columnStyles as list of string) {
-    def out as list of Styled init [];
+    def out as RowStyles init RowStyles{styles: [], own: false};
     def colIndex as int init 0;
     def cellNode as Node init nextChild($src, $row.openEnd, $row.innerEnd);
     while (isNode($cellNode)) {
@@ -546,8 +558,11 @@ func readOdsRowStyles(
                 $named = columnDefaultStyle($columnStyles, $colIndex);
             }
             def st as Style init namedStyle($styles, $named);
+            if (nodeAttr($src, $cellNode, "style-name") != "" and not isPlain($st)) {
+                $out.own = true;
+            }
             for (def one in styledBlock($st, $rowIndex, $colIndex, $runLength, $span)) {
-                $out[] = $one;
+                $out.styles[] = $one;
             }
             $colIndex = $colIndex + $span;
         }
@@ -568,29 +583,22 @@ func readOdsRowStyles(
  * @param src {bytes} the content part
  * @param table {Node} the table element
  * @return {list of string} the names, `""` where a column declares none
+ * @throws {Error} kind "limit" when column groups nest past `MAX_NESTING`
  */
 func readOdsColumnStyles(src as bytes, table as Node) {
     def out as list of string init [];
-    def child as Node init nextChild($src, $table.openEnd, $table.innerEnd);
-    while (isNode($child)) {
-        def tag as string init localName($child.name);
-        if ($tag == "table-row" or isRowContainer($tag)) {
-            # The columns are declared before the rows, so there is nothing
-            # more to find once the rows start.
-            return $out;
+    def child as Node init nextOdsColumn($src, $table.openEnd, $table.innerEnd);
+    while (isNode($child) and len($out) <= MAX_COLUMN) {
+        # Appended into this local rather than threaded through a helper
+        # that takes and returns it: passing a growing list copies it
+        # every time, and a document of 20 000 column elements took
+        # 44.9 s that way against 4.5 s this way.
+        def span as int init columnSpanOf($src, $child, len($out));
+        def name as string init nodeAttr($src, $child, "default-cell-style-name");
+        for (def i in 0..$span) {
+            $out[] = $name;
         }
-        if ($tag == "table-column" and len($out) <= MAX_COLUMN) {
-            # Appended into this local rather than threaded through a helper
-            # that takes and returns it: passing a growing list copies it
-            # every time, and a document of 20 000 column elements took
-            # 44.9 s that way against 4.5 s this way.
-            def span as int init columnSpanOf($src, $child, len($out));
-            def name as string init nodeAttr($src, $child, "default-cell-style-name");
-            for (def i in 0..$span) {
-                $out[] = $name;
-            }
-        }
-        $child = nextChild($src, $child.end, $table.innerEnd);
+        $child = nextOdsColumn($src, $child.end, $table.innerEnd);
     }
     return $out;
 }
@@ -608,12 +616,11 @@ func readOdsColumnStyles(src as bytes, table as Node) {
  * @return {int} the span to record
  */
 func columnSpanOf(src as bytes, column as Node, sofar as int) {
-    def span as int init repeatCount($src, $column, "number-columns-repeated");
-    def room as int init MAX_COLUMN + 1 - $sofar;
-    if ($span > $room) {
-        return $room;
-    }
-    return $span;
+    return repeatCount(
+        $src,
+        $column,
+        "number-columns-repeated",
+        math.max(MAX_COLUMN + 1 - $sofar, 1));
 }
 
 /**
@@ -662,23 +669,9 @@ func styledBlock(st as Style, rowIndex as int, colIndex as int, rowSpan as int, 
     if (isPlain($st)) {
         return $out;
     }
-    def tall as int init $rowSpan;
-    def wide as int init $colSpan;
-    if ($tall * $wide > MAX_BLOCK_CELLS) {
-        if ($wide > $tall) {
-            $wide = MAX_BLOCK_CELLS // $tall;
-        } else {
-            $tall = MAX_BLOCK_CELLS // $wide;
-        }
-        if ($tall < 1) {
-            $tall = 1;
-        }
-        if ($wide < 1) {
-            $wide = 1;
-        }
-    }
-    for (def r in 0..$tall) {
-        for (def c in 0..$wide) {
+    def size as Ref init clampedBlock($rowSpan, $colSpan);
+    for (def r in 0..$size.row) {
+        for (def c in 0..$size.col) {
             $out[] = Styled{at: Ref{row: $rowIndex + $r, col: $colIndex + $c}, style: $st};
         }
     }
@@ -744,6 +737,8 @@ func childNamed(src as bytes, parent as Node, name as string) {
  * @param styles {map of string to Style} the document's cell styles by name
  * @param widths {map of string to float} the column styles' widths by name
  * @return {Sheet} the sheet
+ * @throws {Error} kind "limit" when there are too many cells or styled blanks,
+ *   or row groups nest past `MAX_NESTING`
  */
 func readOdsTable(
     src as bytes,
@@ -763,47 +758,57 @@ func readOdsTable(
     # column" - the most ordinary way a person applies a format. Without
     # this, a format LibreOffice put on a column was lost.
     def columnStyles as list of string init readOdsColumnStyles($src, $table);
+    # Rows below the last one that says anything of its own keep no column
+    # default: applications pad a sheet to the end of the grid, and the sheet
+    # would grow with it.
+    def kept as int init 0;
+    def open as list of int init [];
     def child as Node init nextChild($src, $table.openEnd, $table.innerEnd);
     while (isNode($child)) {
         def tag as string init localName($child.name);
-        if ($tag == "table-row") {
-            def runLength as int init repeatCount($src, $child, "number-rows-repeated");
-            for (def p in readOdsRowCells($src, $child, $rowIndex, $runLength)) {
-                $placed[] = $p;
+        if (isRowContainer($tag)) {
+            # A grouped or repeated header block wraps its rows in another
+            # element; its rows are the table's rows all the same.
+            while (len($open) > 0 and $open[len($open) - 1] <= $child.start) {
+                $open = $open[..len($open) - 1];
             }
-            for (def st in readOdsRowStyles(
+            $open[] = $child.end;
+            checkDepth(len($open), "row groups");
+            $child = nextChild($src, $child.openEnd, $table.innerEnd);
+            continue;
+        }
+        if ($tag == "table-row") {
+            def runLength as int init repeatCount(
+                $src,
+                $child,
+                "number-rows-repeated",
+                MAX_ROW + 1);
+            def cells as list of Placed init readOdsRowCells($src, $child, $rowIndex, $runLength);
+            def looks as RowStyles init readOdsRowStyles(
                 $src,
                 $child,
                 $rowIndex,
                 $runLength,
                 $styles,
-                $columnStyles)) {
+                $columnStyles);
+            for (def st in $looks.styles) {
                 $styled[] = $st;
+            }
+            if (len($cells) > 0 or $looks.own) {
+                $kept = len($styled);
+            }
+            for (def p in $cells) {
+                $placed[] = $p;
             }
             $rowIndex = $rowIndex + $runLength;
             # Checked here as well as in sheetFrom so that a file built to
             # amplify stops being read at the cap rather than after it.
             checkSheetCells($name, len($placed));
-        } elseif (isRowContainer($tag)) {
-            # A grouped or repeated header block wraps its rows in another
-            # element; its rows are the table's rows all the same.
-            def group as GroupCells init readOdsGroupCells(
-                $src,
-                $child,
-                $rowIndex,
-                $styles,
-                $columnStyles);
-            for (def p in $group.cells) {
-                $placed[] = $p;
-            }
-            for (def st in $group.styles) {
-                $styled[] = $st;
-            }
-            $rowIndex = $group.nextRow;
+            checkSheetCells($name, len($styled));
         }
         $child = nextChild($src, $child.end, $table.innerEnd);
     }
-    def out as Sheet init styledSheetFrom($name, $placed, $styled);
+    def out as Sheet init styledSheetFrom($name, $placed, $styled[..$kept]);
     $out.layout.columnWidths = readOdsColumnWidths($src, $table, $widths, $out.colCount);
     return $out;
 }
@@ -891,83 +896,21 @@ func readOdsColumnWidths(
     colCount as int) {
     def out as map of string to float init {};
     def at as int init 0;
-    def child as Node init nextChild($src, $table.openEnd, $table.innerEnd);
+    def child as Node init nextOdsColumn($src, $table.openEnd, $table.innerEnd);
     while (isNode($child) and $at < $colCount) {
-        def tag as string init localName($child.name);
-        if ($tag == "table-row" or isRowContainer($tag)) {
-            return $out;
+        def span as int init columnSpanOf($src, $child, $at);
+        def name as string init nodeAttr($src, $child, "style-name");
+        def widened as int init $at;
+        if (maps.has($widths, $name)) {
+            $widened = math.min($at + $span, $colCount);
         }
-        if ($tag == "table-column") {
-            def span as int init columnSpanOf($src, $child, $at);
-            def name as string init nodeAttr($src, $child, "style-name");
-            def widened as int init $at;
-            if (maps.has($widths, $name)) {
-                $widened = math.min($at + $span, $colCount);
-            }
-            for (def c in $at..$widened) {
-                $out[columnName($c)] = $widths[$name];
-            }
-            $at = $at + $span;
+        for (def c in $at..$widened) {
+            $out[columnName($c)] = $widths[$name];
         }
-        $child = nextChild($src, $child.end, $table.innerEnd);
+        $at = $at + $span;
+        $child = nextOdsColumn($src, $child.end, $table.innerEnd);
     }
     return $out;
-}
-
-/**
- * A row group's cells and the row index after it.
- *
- * @field cells {list of Placed} the cells the group's rows put on the sheet
- * @field styles {list of Styled} the styles its rows put on the sheet
- * @field nextRow {int} the index the next row would take
- */
-def struct GroupCells {
-    cells as list of Placed,
-    styles as list of Styled,
-    nextRow as int
-};
-
-/**
- * The cells inside a group or header block.
- *
- * @param src {bytes} the document
- * @param group {Node} the wrapping element
- * @param rowIndex {int} where its first row goes
- * @param styles {map of string to Style} the document's cell styles by name
- * @param columnStyles {list of string} each column's default style name
- * @return {GroupCells} the cells, the styles and the index after its last row
- */
-func readOdsGroupCells(
-    src as bytes,
-    group as Node,
-    rowIndex as int,
-    styles as map of string to Style,
-    columnStyles as list of string) {
-    def out as list of Placed init [];
-    def styled as list of Styled init [];
-    def at as int init $rowIndex;
-    def inner as Node init nextChild($src, $group.openEnd, $group.innerEnd);
-    while (isNode($inner)) {
-        if (localName($inner.name) == "table-row") {
-            def runLength as int init repeatCount($src, $inner, "number-rows-repeated");
-            for (def p in readOdsRowCells($src, $inner, $at, $runLength)) {
-                $out[] = $p;
-            }
-            def rowStyles as list of Styled init readOdsRowStyles(
-                $src,
-                $inner,
-                $at,
-                $runLength,
-                $styles,
-                $columnStyles);
-            for (def st in $rowStyles) {
-                $styled[] = $st;
-            }
-            $at = $at + $runLength;
-        }
-        $inner = nextChild($src, $inner.end, $group.innerEnd);
-    }
-    return GroupCells{cells: $out, styles: $styled, nextRow: $at};
 }
 
 /**
@@ -982,14 +925,58 @@ func isRowContainer(tag as string) {
 }
 
 /**
+ * Whether a tag wraps column elements rather than being one.
+ *
+ * @param tag {string} the element's local name
+ * @return {bool} whether its children are columns
+ */
+func isColumnContainer(tag as string) {
+    return $tag == "table-column-group" or $tag == "table-header-columns" or
+        $tag == "table-columns";
+}
+
+/**
+ * The next column element of a table, inside a group or not.
+ *
+ * @param src {bytes} the content part
+ * @param from {int} the offset to start at
+ * @param limit {int} where the table ends
+ * @return {Node} the column, or a node pointing at nothing: the columns are
+ *   declared before the rows, so the first row ends them
+ * @throws {Error} kind "limit" when column groups nest past `MAX_NESTING`
+ */
+func nextOdsColumn(src as bytes, from as int, limit as int) {
+    def child as Node init nextChild($src, $from, $limit);
+    def depth as int init 0;
+    while (isNode($child)) {
+        def tag as string init localName($child.name);
+        if ($tag == "table-column") {
+            return $child;
+        }
+        if ($tag == "table-row" or isRowContainer($tag)) {
+            return missingNode();
+        }
+        if (isColumnContainer($tag)) {
+            $depth = $depth + 1;
+            checkDepth($depth, "column groups");
+            $child = nextChild($src, $child.openEnd, $limit);
+        } else {
+            $child = nextChild($src, $child.end, $limit);
+        }
+    }
+    return missingNode();
+}
+
+/**
  * How many times a row or column repeats.
  *
  * @param src {bytes} the document
  * @param node {Node} the row or cell element
  * @param attribute {string} the repeat attribute's local name
- * @return {int} the count, at least 1 and at most `MAX_REPEAT`
+ * @param most {int} what the grid leaves room for on that axis
+ * @return {int} the count, at least 1 and at most `most`
  */
-func repeatCount(src as bytes, node as Node, attribute as string) {
+func repeatCount(src as bytes, node as Node, attribute as string, most as int) {
     def raw as string init nodeAttr($src, $node, $attribute);
     if ($raw == "") {
         return 1;
@@ -1003,10 +990,30 @@ func repeatCount(src as bytes, node as Node, attribute as string) {
     if ($count < 1) {
         return 1;
     }
-    if ($count > MAX_REPEAT) {
-        return MAX_REPEAT;
+    return math.min($count, $most);
+}
+
+/**
+ * The part of a repeated block that is materialised.
+ *
+ * @param rowSpan {int} how many rows the block covers
+ * @param colSpan {int} how many columns the block covers
+ * @return {Ref} the rows and columns to fill, at most `MAX_REPEAT` an axis and
+ *   `MAX_BLOCK_CELLS` together, at least 1 each
+ */
+func clampedBlock(rowSpan as int, colSpan as int) {
+    def tall as int init math.min($rowSpan, MAX_REPEAT);
+    def wide as int init math.min($colSpan, MAX_REPEAT);
+    if ($tall * $wide > MAX_BLOCK_CELLS) {
+        # Trim the larger axis so that a short-and-wide or tall-and-narrow run
+        # keeps its shape.
+        if ($wide > $tall) {
+            $wide = MAX_BLOCK_CELLS // $tall;
+        } else {
+            $tall = MAX_BLOCK_CELLS // $wide;
+        }
     }
-    return $count;
+    return Ref{row: $tall, col: $wide};
 }
 
 /**
@@ -1064,7 +1071,7 @@ func odsCellSpan(src as bytes, cellNode as Node) {
     if ($tag != "table-cell" and $tag != "covered-table-cell") {
         return 0;
     }
-    return repeatCount($src, $cellNode, "number-columns-repeated");
+    return repeatCount($src, $cellNode, "number-columns-repeated", MAX_COLUMN + 1);
 }
 
 /**
@@ -1088,25 +1095,9 @@ func placedBlock(v as Value, rowIndex as int, colIndex as int, rowSpan as int, c
     if (isEmpty($v)) {
         return $out;
     }
-    def tall as int init $rowSpan;
-    def wide as int init $colSpan;
-    if ($tall * $wide > MAX_BLOCK_CELLS) {
-        # Clamp the product, trimming the larger axis so that a short-and-wide
-        # or tall-and-narrow run keeps its shape.
-        if ($wide > $tall) {
-            $wide = MAX_BLOCK_CELLS // $tall;
-        } else {
-            $tall = MAX_BLOCK_CELLS // $wide;
-        }
-        if ($tall < 1) {
-            $tall = 1;
-        }
-        if ($wide < 1) {
-            $wide = 1;
-        }
-    }
-    for (def r in 0..$tall) {
-        for (def c in 0..$wide) {
+    def size as Ref init clampedBlock($rowSpan, $colSpan);
+    for (def r in 0..$size.row) {
+        for (def c in 0..$size.col) {
             $out[] = Placed{at: Ref{row: $rowIndex + $r, col: $colIndex + $c}, value: $v};
         }
     }
@@ -1130,9 +1121,25 @@ func odsCellValue(src as bytes, cellNode as Node) {
     def valueType as string init nodeAttr($src, $cellNode, "value-type");
     def displayed as string init odsCellText($src, $cellNode);
 
+    def held as Value init odsPlainValue($src, $cellNode, $valueType, $displayed);
     if ($formulaSource != "") {
-        return Value.Formula{source: odsFormulaSource($formulaSource), cached: $displayed};
+        # The typed attribute rather than the text, which is rounded and in the
+        # writer's locale ("0,33", "WAHR").
+        return Value.Formula{source: odsFormulaSource($formulaSource), cached: asString($held)};
     }
+    return $held;
+}
+
+/**
+ * The value a cell holds, its formula aside.
+ *
+ * @param src {bytes} the document
+ * @param cellNode {Node} the cell element
+ * @param valueType {string} the cell's `office:value-type`
+ * @param displayed {string} the cell's rendered text
+ * @return {Value} the value, `Empty` when the cell carries nothing
+ */
+func odsPlainValue(src as bytes, cellNode as Node, valueType as string, displayed as string) {
     match ($valueType) {
         when "float", "percentage", "currency" { return odsNumber($src, $cellNode, $displayed); }
         when "boolean" { return odsBoolean($src, $cellNode, $displayed); }
@@ -1375,12 +1382,12 @@ func odsParagraphText(src as bytes, paragraph as Node) {
     def at as int init $paragraph.openEnd;
     def child as Node init nextChild($src, $at, $paragraph.innerEnd);
     while (isNode($child)) {
-        $parts[] = xmlUnescape(byteText($src, $at, $child.start));
+        $parts[] = charText(byteText($src, $at, $child.start));
         $parts[] = odsInlineText($src, $child);
         $at = $child.end;
         $child = nextChild($src, $child.end, $paragraph.innerEnd);
     }
-    $parts[] = xmlUnescape(byteText($src, $at, $paragraph.innerEnd));
+    $parts[] = charText(byteText($src, $at, $paragraph.innerEnd));
     return strings.join($parts, "");
 }
 

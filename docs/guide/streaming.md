@@ -22,6 +22,9 @@ the row's own `r` number, so skipped empty rows show as gaps. For ODS it counts
 `<table:table-row>` elements, so a run written as one element with
 `table:number-rows-repeated` counts once.
 
+An XLSX cell that only refers to a [shared formula](formulas.md#shared-formulas)
+gives a `Formula` with an empty `source`; its cached result is there.
+
 `""` as the sheet name takes the first sheet. `openRowsFromBytes(raw, kind,
 name)` does the same over bytes already in memory. The reader is a value over
 those bytes, not a file handle: advance it with `$r = nextRow($r)`, and there

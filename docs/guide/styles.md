@@ -69,8 +69,8 @@ See [Number formats](formats-applied.md).
 
 Dates are the one place a format changes what is read. An XLSX date is a
 number whose format says it is a date, so the reader consults
-`isDateFormat`. A date cell with no style of its own still gets a date format
-on write, or the application would show the serial.
+`isDateFormat`. A date cell whose style names no date format, or that has no
+style, still gets one on write, or the application would show the serial.
 
 ## Round trips
 

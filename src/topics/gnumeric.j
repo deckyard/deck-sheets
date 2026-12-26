@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the Gnumeric reader and writer.
 # Spliced into sheets.j via include - not a standalone module.
@@ -57,7 +57,7 @@ def const GNM_STRING as string init "60";
  * @return {Workbook} the workbook
  * @throws {Error} kind "sheets" when the document is unreadable or holds no sheets
  * @throws {Error} kind "limit" when the gzip member expands past `compress`'s
- *   output cap
+ *   output cap, or the shared expressions past `MAX_SHARED_TEXT`
  * @example
  *   def wb as Workbook init readGnumeric(fs.readBytes("book.gnumeric"));
  */
@@ -72,10 +72,11 @@ export func readGnumeric(raw as bytes) {
         fail("the document has no <gnm:Sheets>, so it is not a Gnumeric workbook");
     }
     def sheets as list of Sheet init [];
+    def shared as map of string to SharedFormula init readGnumericShared($src, $sheetsNode);
     def child as Node init nextChild($src, $sheetsNode.openEnd, $sheetsNode.innerEnd);
     while (isNode($child)) {
         if (localName($child.name) == "Sheet") {
-            $sheets[] = readGnumericSheet($src, $child, len($sheets));
+            $sheets[] = readGnumericSheet($src, $child, len($sheets), $shared);
         }
         $child = nextChild($src, $child.end, $sheetsNode.innerEnd);
     }
@@ -115,15 +116,114 @@ func gunzipIfNeeded(raw as bytes) {
     return $out;
 }
 
+/** The attribute that numbers a shared expression. */
+def const EXPR_ID_PROBE as bytes init encoding.encode("utf-8", "ExprID");
+
+/**
+ * The expressions a workbook stores once and uses in several cells.
+ *
+ * The first cell of a group carries the text and an `ExprID`; the others
+ * carry only the `ExprID`. The number is looked up per sheet first, then in
+ * the whole workbook, so it reads right whichever the writer counts by.
+ *
+ * @param src {bytes} the document
+ * @param sheetsNode {Node} the `<gnm:Sheets>` element
+ * @return {map of string to SharedFormula} the expressions, keyed `"id"` and
+ *   `"sheet:id"`
+ */
+func readGnumericShared(src as bytes, sheetsNode as Node) {
+    def out as map of string to SharedFormula init {};
+    if (indexOfByte($src, EXPR_ID_PROBE, $sheetsNode.openEnd, $sheetsNode.innerEnd) < 0) {
+        return $out;
+    }
+    def index as int init 0;
+    def sheetNode as Node init nextChild($src, $sheetsNode.openEnd, $sheetsNode.innerEnd);
+    while (isNode($sheetNode)) {
+        if (localName($sheetNode.name) == "Sheet") {
+            def own as map of string to SharedFormula init gnumericSharedIn($src, $sheetNode);
+            for (def id in $own) {
+                $out[convert.toString($index) + ":" + $id] = $own[$id];
+                $out[$id] = $own[$id];
+            }
+            $index = $index + 1;
+        }
+        $sheetNode = nextChild($src, $sheetNode.end, $sheetsNode.innerEnd);
+    }
+    return $out;
+}
+
+/**
+ * The shared expressions one sheet's cells carry the text of.
+ *
+ * @param src {bytes} the document
+ * @param sheetNode {Node} the `<gnm:Sheet>` element
+ * @return {map of string to SharedFormula} the expressions, by `ExprID`
+ */
+func gnumericSharedIn(src as bytes, sheetNode as Node) {
+    def out as map of string to SharedFormula init {};
+    def cells as Node init childNamed($src, $sheetNode, "Cells");
+    def child as Node init nextChild($src, $cells.openEnd, $cells.innerEnd);
+    while (isNode($child)) {
+        def cellNode as Node init $child;
+        $child = nextChild($src, $child.end, $cells.innerEnd);
+        def id as string init nodeAttr($src, $cellNode, "ExprID");
+        if ($id == "") {
+            continue;
+        }
+        def body as string init strings.trim(gnumericCellText($src, $cellNode));
+        def at as Ref init gnumericRef($src, $cellNode);
+        if (strings.startsWith($body, "=") and onGrid($at)) {
+            $out[$id] = sharedFormulaOf($at, $body[1..]);
+        }
+    }
+    return $out;
+}
+
+/**
+ * The key of the shared expression a cell uses.
+ *
+ * @param src {bytes} the document
+ * @param cellNode {Node} the cell element
+ * @param index {int} the sheet's position
+ * @param shared {map of string to SharedFormula} the workbook's expressions
+ * @return {string} the key, or `""` when the cell holds its own content
+ */
+func gnumericSharedKey(
+    src as bytes,
+    cellNode as Node,
+    index as int,
+    shared as map of string to SharedFormula) {
+    def id as string init nodeAttr($src, $cellNode, "ExprID");
+    if ($id == "" or not onGrid(gnumericRef($src, $cellNode)) or
+        strings.trim(gnumericCellText($src, $cellNode)) != "") {
+        return "";
+    }
+    def own as string init convert.toString($index) + ":" + $id;
+    if (maps.has($shared, $own)) {
+        return $own;
+    }
+    if (maps.has($shared, $id)) {
+        return $id;
+    }
+    return "";
+}
+
 /**
  * Read one `<gnm:Sheet>` into a sheet.
  *
  * @param src {bytes} the document
  * @param sheetNode {Node} the sheet element
  * @param index {int} the sheet's position, for a fallback name
+ * @param shared {map of string to SharedFormula} the workbook's shared expressions
  * @return {Sheet} the sheet
+ * @throws {Error} kind "limit" when the shared expressions expand past
+ *   `MAX_SHARED_TEXT`
  */
-func readGnumericSheet(src as bytes, sheetNode as Node, index as int) {
+func readGnumericSheet(
+    src as bytes,
+    sheetNode as Node,
+    index as int,
+    shared as map of string to SharedFormula) {
     def nameNode as Node init childNamed($src, $sheetNode, "Name");
     def name as string init "";
     if (isNode($nameNode)) {
@@ -138,10 +238,22 @@ func readGnumericSheet(src as bytes, sheetNode as Node, index as int) {
         return sheetFrom($name, $placed);
     }
 
+    def sharedText as int init 0;
     def child as Node init nextChild($src, $cellsNode.openEnd, $cellsNode.innerEnd);
     while (isNode($child)) {
         if (localName($child.name) == "Cell") {
             def one as list of Placed init readGnumericCell($src, $child);
+            def key as string init "";
+            if (len($one) == 0 and len($shared) > 0) {
+                $key = gnumericSharedKey($src, $child, $index, $shared);
+            }
+            if ($key != "") {
+                def at as Ref init gnumericRef($src, $child);
+                def source as string init sharedSourceAt($shared[$key], $at);
+                $sharedText = $sharedText + len($source);
+                checkSharedText($name, $sharedText);
+                $one[] = Placed{at: $at, value: formula($source, "")};
+            }
             for (def p in $one) {
                 $placed[] = $p;
             }
@@ -168,17 +280,30 @@ func readGnumericSheet(src as bytes, sheetNode as Node, index as int) {
  */
 func readGnumericCell(src as bytes, cellNode as Node) {
     def out as list of Placed init [];
-    def row as int init gnumericIndex($src, $cellNode, "Row", MAX_ROW);
-    def col as int init gnumericIndex($src, $cellNode, "Col", MAX_COLUMN);
-    if ($row < 0 or $col < 0) {
+    def at as Ref init gnumericRef($src, $cellNode);
+    if (not onGrid($at)) {
         return $out;
     }
     def v as Value init gnumericCellValue($src, $cellNode);
     if (isEmpty($v)) {
         return $out;
     }
-    $out[] = Placed{at: Ref{row: $row, col: $col}, value: $v};
+    $out[] = Placed{at: $at, value: $v};
     return $out;
+}
+
+/**
+ * Where a `<gnm:Cell>` says it goes.
+ *
+ * @param src {bytes} the document
+ * @param cellNode {Node} the cell element
+ * @return {Ref} the reference, off the grid (`-1`) on an axis it leaves unusable
+ */
+func gnumericRef(src as bytes, cellNode as Node) {
+    return Ref{
+        row: gnumericIndex($src, $cellNode, "Row", MAX_ROW),
+        col: gnumericIndex($src, $cellNode, "Col", MAX_COLUMN)
+    };
 }
 
 /**
@@ -221,7 +346,13 @@ func gnumericIndex(src as bytes, cellNode as Node, name as string, limit as int)
  */
 func gnumericCellValue(src as bytes, cellNode as Node) {
     def valueType as string init nodeAttr($src, $cellNode, "ValueType");
-    def body as string init gnumericCellText($src, $cellNode);
+    def written as string init gnumericCellText($src, $cellNode);
+    # A string is kept as it stands: its spaces count, and one that starts
+    # with `=` is still text.
+    if ($valueType == GNM_STRING) {
+        return Value.Text{body: $written};
+    }
+    def body as string init strings.trim($written);
     if (strings.startsWith($body, "=")) {
         return Value.Formula{source: $body[1..len($body)], cached: ""};
     }
@@ -229,7 +360,6 @@ func gnumericCellValue(src as bytes, cellNode as Node) {
         when GNM_FLOAT { return gnumericNumber($body); }
         when GNM_BOOLEAN { return Value.Bool{flag: strings.lower(strings.trim($body)) == "true"}; }
         when GNM_ERROR { return Value.Err{code: $body}; }
-        when GNM_STRING { return Value.Text{body: $body}; }
         when GNM_EMPTY { return Value.Empty; }
         else { return gnumericUntyped($body); }
     }
@@ -240,14 +370,14 @@ func gnumericCellValue(src as bytes, cellNode as Node) {
  *
  * @param src {bytes} the document
  * @param cellNode {Node} the cell element
- * @return {string} the text
+ * @return {string} the text, spaces at its ends included
  */
 func gnumericCellText(src as bytes, cellNode as Node) {
     def contentNode as Node init childNamed($src, $cellNode, "Content");
     if (isNode($contentNode)) {
-        return nodeText($src, $contentNode);
+        return nodeRawText($src, $contentNode);
     }
-    return nodeText($src, $cellNode);
+    return nodeRawText($src, $cellNode);
 }
 
 /**
@@ -294,7 +424,8 @@ func gnumericUntyped(body as string) {
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the `.gnumeric` file
- * @throws {Error} kind "sheets" when the workbook has no sheets
+ * @throws {Error} kind "sheets" when the workbook has no sheets, or holds a
+ *   character XML cannot carry
  * @example
  *   fs.writeBytes("out.gnumeric", writeGnumeric($wb));
  */
@@ -310,7 +441,8 @@ export func writeGnumeric(wb as Workbook) {
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the XML document
- * @throws {Error} kind "sheets" when the workbook has no sheets
+ * @throws {Error} kind "sheets" when the workbook has no sheets, or holds a
+ *   character XML cannot carry
  * @example
  *   def doc as bytes init writeGnumericXml($wb);
  */
@@ -432,7 +564,7 @@ func gnumericTypeCode(v as Value) {
 func gnumericCellBody(v as Value) {
     match ($v) {
         when Formula(f) { return "=" + $f.source; }
-        when Stamp(st) { return numberAttr(toSerial($st.at, false)); }
+        when Stamp(st) { return numberAttr(stampSerial($st.at, $st.dateOnly, false)); }
         else { return asString($v); }
     }
 }

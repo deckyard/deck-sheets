@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - setting cells of an existing XLSX file in place.
 # Spliced into sheets.j via include - not a standalone module.
@@ -975,7 +975,8 @@ func isFormula(v as Value) {
  * @param old {OldCell} what the cell held, or an empty one for a new cell
  * @param context {PatchContext} the workbook's date styles and system
  * @return {string} the cell, `""` for an unstyled cell cleared
- * @throws {Error} kind "sheets" when a date goes into a cell without a date format
+ * @throws {Error} kind "sheets" when a date goes into a cell without a date
+ *   format, or a formula holds a character XML cannot carry
  */
 func patchCellMarkup(change as CellChange, old as OldCell, context as PatchContext) {
     def attrs as map of string to string init {"r": $change.ref};
@@ -987,12 +988,21 @@ func patchCellMarkup(change as CellChange, old as OldCell, context as PatchConte
         $attrs["s"] = $styled;
     }
     def v as Value init $change.value;
+    def key as string init strings.trim($styled);
+    if ($key == "") {
+        $key = "0";
+    }
+    def dated as bool init maps.has($context.dateStyles, $key) and $context.dateStyles[$key];
+    if ($dated) {
+        $v = withSerialResult($v, $context.date1904);
+    }
     match ($v) {
         when Text(t) {
             $attrs["t"] = "inlineStr";
             return xlsxWrapCell(
                 $attrs,
-                "<is>" + tagTextWith("t", {"xml:space": "preserve"}, $t.body) + "</is>");
+                "<is>" + tagTextWith("t", {"xml:space": "preserve"}, xstringEscape($t.body)) +
+                    "</is>");
         }
         when Number(n) { return xlsxWrapCell($attrs, tagText("v", numberAttr($n.amount))); }
         when Bool(b) {
@@ -1000,21 +1010,21 @@ func patchCellMarkup(change as CellChange, old as OldCell, context as PatchConte
             return xlsxWrapCell($attrs, tagText("v", boolDigit($b.flag)));
         }
         when Stamp(st) {
-            def key as string init strings.trim($styled);
-            if ($key == "") {
-                $key = "0";
-            }
-            if (not maps.has($context.dateStyles, $key) or not $context.dateStyles[$key]) {
+            if (not $dated) {
                 fail("a date in " + $change.ref + " needs a date format; give the change " +
                     "one with patchXlsxCells (CellPatch format \"yyyy-mm-dd\") or write " +
                     "toSerial's number");
             }
             return xlsxWrapCell(
                 $attrs,
-                tagText("v", numberAttr(toSerial($st.at, $context.date1904))));
+                tagText("v", numberAttr(stampSerial($st.at, $st.dateOnly, $context.date1904))));
         }
-        when Formula(f) { return xlsxFormulaCell($attrs, $f.source, $f.cached); }
+        when Formula(f) {
+            checkXmlText($f.source);
+            return xlsxFormulaCell($attrs, $f.source, $f.cached);
+        }
         when Err(err) {
+            checkXmlText($err.code);
             $attrs["t"] = "e";
             return xlsxWrapCell($attrs, tagText("v", $err.code));
         }

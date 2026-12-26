@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the Office Open XML (xlsx) writer.
 # Spliced into sheets.j via include - not a standalone module.
@@ -42,7 +42,8 @@ def const XF_DATETIME as string init "2";
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the `.xlsx` file
- * @throws {Error} kind "sheets" when the workbook has no sheets
+ * @throws {Error} kind "sheets" when the workbook has no sheets, or a formula
+ *   or a style holds a character XML cannot carry
  * @example
  *   fs.writeBytes("out.xlsx", writeXlsx($wb));
  */
@@ -144,7 +145,9 @@ func sharedStringsOf(s as Sheet) {
  *   2  a date and time
  *
  * `indexOf` then maps a sheet and its local style index to the entry's place
- * in the merged table, which is what the worksheet writer needs per cell.
+ * in the merged table, which is what the worksheet writer needs per cell. A
+ * style without a date format that holds a date has a second entry, under the
+ * same key with the format appended.
  *
  * @field styles {list of Style} the distinct styles, after the reserved three
  * @field indexOf {map of string to int} sheet and local index to `cellXfs` index
@@ -183,8 +186,62 @@ func collectXlsxFormats(wb as Workbook) {
             }
             $indexOf[formatKey($sheetIndex, $local)] = $at + XLSX_RESERVED_XFS;
         }
+        for (def key in xlsxDatedStyles($sheet)) {
+            def cut as int init strings.indexOf($key, ":");
+            def st as Style init $sheet.styles[convert.toInt($key[..$cut])];
+            $st.format = $key[$cut + 1..];
+            def at as int init styleSlot($styles, $st);
+            if ($at < 0) {
+                $styles[] = $st;
+                $at = len($styles) - 1;
+            }
+            $indexOf[convert.toString($sheetIndex) + ":" + $key] = $at + XLSX_RESERVED_XFS;
+        }
     }
     return XlsxFormats{styles: $styles, indexOf: $indexOf};
+}
+
+/**
+ * The styles that hold a date without having a date format.
+ *
+ * Each needs a second `cellXfs` entry with one, or the cell would show its
+ * serial.
+ *
+ * @param s {Sheet} the sheet
+ * @return {list of string} the style's index and the format it needs, as `3:yyyy-mm-dd`
+ */
+func xlsxDatedStyles(s as Sheet) {
+    def seen as map of string to bool init {};
+    if (len($s.styles) < 2) {
+        return maps.keys($seen);
+    }
+    for (def r in $s.cellRows) {
+        def line as CellRow init $s.cellRows[$r];
+        for (def i in 0..len($line.cols)) {
+            def c as int init $line.cols[$i];
+            if (not isDateValue($line.values[$i]) or not maps.has($s.styleRuns, $c)) {
+                continue;
+            }
+            def local as int init runIndexAt($s.styleRuns[$c], $r);
+            if ($local > 0 and not isDateFormat($s.styles[$local])) {
+                $seen[convert.toString($local) + ":" + stampFormat($line.values[$i])] = true;
+            }
+        }
+    }
+    return maps.keys($seen);
+}
+
+/**
+ * The format a date shows in when its style names none.
+ *
+ * @param v {Value} the date
+ * @return {string} the built-in date format, with the time when it has one
+ */
+func stampFormat(v as Value) {
+    if (defaultStyleIndex($v) == XF_DATE) {
+        return builtinFormat(14);
+    }
+    return builtinFormat(22);
 }
 
 /**
@@ -245,7 +302,10 @@ func xlsxStyleIndex(
     # A style with no number format of its own still needs a date one when the
     # cell holds a date, or the serial would show.
     if (isDateValue($v) and not isDateFormat($styles[$local])) {
-        return defaultStyleIndex($v);
+        $mapped = $mapped + ":" + stampFormat($v);
+        if (not maps.has($formats.indexOf, $mapped)) {
+            return defaultStyleIndex($v);
+        }
     }
     return convert.toString($formats.indexOf[$mapped]);
 }
@@ -896,7 +956,7 @@ func xlsxSharedStringsPart(shared as SharedStrings) {
         "\" uniqueCount=\"" + $count + "\">";
     for (def body in $shared.texts) {
         $parts[] = tagOpen("si") +
-            tagTextWith("t", {"xml:space": "preserve"}, $body) + tagClose("si");
+            tagTextWith("t", {"xml:space": "preserve"}, xstringEscape($body)) + tagClose("si");
     }
     $parts[] = tagClose("sst");
     return partsBytes($parts);
@@ -943,6 +1003,10 @@ func xlsxWorksheet(
                 $locals[$c],
                 $s.styles,
                 $lines[$r][$c]);
+            if ($locals[$c] > 0 and isFormula($lines[$r][$c]) and
+                isDateFormat($s.styles[$locals[$c]])) {
+                $lines[$r][$c] = withSerialResult($lines[$r][$c], $date1904);
+            }
         }
         def line as string init xlsxRowMarkup(
             $lines[$r],
@@ -1114,7 +1178,9 @@ func xlsxCellMarkup(
             return xlsxWrapCell($attrs, tagText("v", boolDigit($b.flag)));
         }
         when Stamp(st) {
-            return xlsxWrapCell($attrs, tagText("v", numberAttr(toSerial($st.at, $date1904))));
+            return xlsxWrapCell(
+                $attrs,
+                tagText("v", numberAttr(stampSerial($st.at, $st.dateOnly, $date1904))));
         }
         when Formula(f) { return xlsxFormulaCell($attrs, $f.source, $f.cached); }
         when Err(err) {
@@ -1136,12 +1202,45 @@ func xlsxWrapCell(attrs as map of string to string, inner as string) {
     return tagOpenWith("c", $attrs) + $inner + tagClose("c");
 }
 
+/** An ISO 8601 date or date-time, as a formula's cached result holds one. */
+def const ISO_RESULT_RE as string init
+    '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})?)?$';
+
+/**
+ * A formula in a date cell, its cached ISO date turned into a serial.
+ *
+ * Only for a cell with a date format: elsewhere an ISO date may be the text
+ * `TEXT(A1,"yyyy-mm-dd")` gave, and a serial would show as a number.
+ *
+ * @param v {Value} the cell's value
+ * @param date1904 {bool} whether the workbook uses the 1904 date system
+ * @return {Value} the value; unchanged when it is no formula, or its result no
+ *   date the system can hold
+ */
+func withSerialResult(v as Value, date1904 as bool) {
+    match ($v) {
+        when Formula(f) {
+            if (not regex.matches(ISO_RESULT_RE, $f.cached)) {
+                return $v;
+            }
+            try {
+                def at as time.Time init parseIsoDate($f.cached);
+                return formula($f.source, numberAttr(toSerial($at, $date1904)));
+            } catch (e) {
+                return $v;
+            }
+        }
+        else { return $v; }
+    }
+}
+
 /**
  * A formula cell, with its expression and its cached result.
  *
  * The expression is written as it is stored, because the model's dialect is
- * already A1 and that is what the format wants. A cached result that is not a
- * number is typed `str`, which is how the format carries a text result.
+ * already A1 and that is what the format wants. A cached result is typed by its
+ * text: a number, `TRUE` or `FALSE` as a boolean (`b`), anything else as text
+ * (`str`). A date is a serial by now, see {@link withSerialResult}.
  *
  * @param attrs {map of string to string} the cell's attributes so far
  * @param source {string} the formula, with no leading `=`
@@ -1150,6 +1249,12 @@ func xlsxWrapCell(attrs as map of string to string, inner as string) {
  */
 func xlsxFormulaCell(attrs as map of string to string, source as string, cached as string) {
     def cellAttrs as map of string to string init $attrs;
+    if (isBooleanResult($cached)) {
+        $cellAttrs["t"] = "b";
+        return xlsxWrapCell(
+            $cellAttrs,
+            tagText("f", $source) + tagText("v", boolDigit($cached == "TRUE")));
+    }
     def numeric as bool init true;
     def amount as float init 0.0;
     if ($cached == "") {
@@ -1168,9 +1273,68 @@ func xlsxFormulaCell(attrs as map of string to string, source as string, cached 
     if ($cached != "" and $numeric) {
         $inner = $inner + tagText("v", numberAttr($amount));
     } elseif ($cached != "") {
-        $inner = $inner + tagText("v", $cached);
+        $inner = $inner + tagText("v", xstringEscape($cached));
     }
     return xlsxWrapCell($cellAttrs, $inner);
+}
+
+/** The control characters an OOXML string escapes; tab and line feed stand. */
+def const XSTRING_CONTROL_RE as string init '[\x00-\x08\x0b-\x1f\x{FFFE}\x{FFFF}]';
+
+/**
+ * Text as an OOXML string stores it, the inverse of `xstringText`.
+ *
+ * @param body {string} the text
+ * @return {string} the text with control characters written `_xHHHH_`, and
+ *   `_x005F_` for an underscore that would read as the start of an escape
+ * @example
+ *   xstringEscape("a\rb");   # "a_x000D_b"
+ */
+func xstringEscape(body as string) {
+    def out as string init $body;
+    if (strings.contains($out, "_x")) {
+        # Split at the underscores, one that starts an escape is followed by
+        # `xHHHH` and another underscore.
+        def pieces as list of string init strings.split($out, "_");
+        def kept as list of string init [$pieces[0]];
+        for (def i in 1..len($pieces)) {
+            if ($i < len($pieces) - 1 and regex.matches('^x[0-9A-Fa-f]{4}$', $pieces[$i])) {
+                $kept[] = "x005F";
+            }
+            $kept[] = $pieces[$i];
+        }
+        $out = strings.join($kept, "_");
+    }
+    if (not regex.matches(XSTRING_CONTROL_RE, $out)) {
+        return $out;
+    }
+    def parts as list of string init [];
+    def at as int init 0;
+    for (def m in regex.findAll(XSTRING_CONTROL_RE, $out)) {
+        $parts[] = $out[$at..$m.start];
+        $parts[] = "_x" + hexUnit(convert.toCodepoint($m.text)) + "_";
+        $at = $m.end;
+    }
+    $parts[] = $out[$at..];
+    return strings.join($parts, "");
+}
+
+/**
+ * A character code as four hexadecimal digits.
+ *
+ * @param code {int} the code, 0 to 65535
+ * @return {string} the digits, upper case
+ */
+func hexUnit(code as int) {
+    def digits as string init "0123456789ABCDEF";
+    def out as string init "";
+    def rest as int init $code;
+    for (def i in 0..4) {
+        def digit as int init $rest % 16;
+        $out = $digits[$digit..$digit + 1] + $out;
+        $rest = $rest // 16;
+    }
+    return $out;
 }
 
 /**

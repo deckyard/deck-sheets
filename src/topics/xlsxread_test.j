@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for xlsxread.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -549,4 +549,70 @@ func testCrLfInXlsxTextReadsAsLf() {
     def rd as RowReader init openRowsFromBytes($raw, Format.Xlsx, "S");
     $rd = nextRow($rd);
     testing.assertEqual(rowStrings($rd), $want);
+}
+
+func testEscapedCharactersInOoxmlText() {
+    def cells as string init '<c r="A1" t="inlineStr"><is><t>a_x000D_b_x005F_x0041_</t></is></c>' +
+        "<c r=\"B1\" t=\"str\"><v>_x0041__xD83D_</v></c>";
+    def both as list of list of Value init firstRowBothWays(oneWorksheetContainer(
+        "<worksheet><sheetData><row r=\"1\">" + $cells + "</row></sheetData></worksheet>"));
+    for (def line in $both) {
+        testing.assertEqual($line, [text("a\rb_x0041_"), text("A_xD83D_")]);
+    }
+}
+
+/** A group over A2:B3, its anchor in A2; the last cell names no group. */
+def const SHARED_ROWS as string init
+    '<row r="1"><c r="A1"><v>3</v></c><c r="B1"><v>4</v></c></row>' +
+    '<row r="2"><c r="A2"><f t="shared" ref="A2:B3" si="0">A1*2</f><v>6</v></c>' +
+    '<c r="B2"><f t="shared" si="0"/><v>8</v></c></row>' +
+    '<row r="3"><c r="A3"><f t="shared" si="0"/><v>12</v></c>' +
+    '<c r="B3" t="str"><f t="shared" si="7"/><v>kept</v></c></row>';
+
+func testASharedFormulaReadsInEveryCellOfItsGroup() {
+    def s as Sheet init readXlsx(xlsxOneSheet(SHARED_ROWS)).sheets[0];
+    testing.assertEqual(cell($s, "A2"), formula("A1*2", "6"));
+    testing.assertEqual(cell($s, "B2"), formula("B1*2", "8"));
+    testing.assertEqual(cell($s, "A3"), formula("A2*2", "12"));
+    # A group nothing defines leaves the value.
+    testing.assertEqual(cell($s, "B3"), text("kept"));
+    def back as Sheet init readXlsx(writeXlsx(addSheet(newWorkbook(), $s))).sheets[0];
+    testing.assertEqual(cell($back, "B2"), formula("B1*2", "8"));
+}
+
+func testStreamingLeavesASharedFormulasTextOut() {
+    def r as RowReader init openRowsFromBytes(xlsxOneSheet(SHARED_ROWS), Format.Xlsx, "");
+    $r = nextRow($r);
+    $r = nextRow($r);
+    testing.assertEqual(rowValues($r), [formula("A1*2", "6"), formula("", "8")]);
+}
+
+func testTheGroupOfAFormulaCell() {
+    def shared as xml.Value init xml.decode('<c><f t="shared" si="4"/></c>');
+    testing.assertEqual(sharedGroupOf($shared), "4");
+    testing.assertEqual(sharedGroupOf(xml.decode("<c><f>A1</f></c>")), "");
+    def look as XlsxLookups init XlsxLookups{
+        shared: packShared([]),
+        cellStyles: [],
+        dateStyles: {},
+        date1904: false
+    };
+    testing.assertEqual(sharedUseOf($shared, 2, $look).index, 2);
+}
+
+func testAnEscapedLetterDoesNotMakeAFormatADate() {
+    for (def code in ['0\d', '0_d', '0*d', '0.0\h']) {
+        testing.assertFalse(looksLikeDateFormat($code));
+    }
+    testing.assertTrue(looksLikeDateFormat('d\.m\.yyyy'));
+}
+
+func readOverlappingColumns() {
+    readXlsx(oneWorksheetContainer("<worksheet><cols>" +
+        strings.replicate('<col min="1" max="16384" width="9"/>', 3) +
+        '</cols><sheetData><row r="1"><c r="XFD1"><v>1</v></c></row></sheetData></worksheet>'));
+}
+
+func testOverlappingColumnWidthsAreCapped() {
+    testing.assertThrows("readOverlappingColumns", "limit");
 }

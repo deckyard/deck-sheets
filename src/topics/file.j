@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - choosing a format, and the filesystem entry points.
 # Spliced into sheets.j via include - not a standalone module.
@@ -222,7 +222,8 @@ export func openDetected(filePath as string) as Workbook {
  *
  * @param wb {Workbook} the workbook
  * @param filePath {string} the file to write
- * @throws {Error} kind "sheets" when the extension names no format, or the write fails
+ * @throws {Error} kind "sheets" when the extension names no format or the format
+ *   cannot hold the workbook; a failed write throws `fs`'s own error
  * @example
  *   save($wb, "out.ods");
  */

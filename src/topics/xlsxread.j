@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the Office Open XML (xlsx) reader.
 # Spliced into sheets.j via include - not a standalone module.
@@ -262,7 +262,7 @@ func sharedStringsInBatches(src as bytes, root as Node, namespaces as map of str
         }
         def batch as xml.Value init xml.element("sst");
         try {
-            $batch = xml.decodeWith(
+            $batch = xml.decode(
                 "<sst>" + byteText($src, $at, $end) + "</sst>",
                 xml.DecodeOptions{namespaces: $namespaces});
         } catch (e) {
@@ -322,11 +322,11 @@ func sharedStringText(src as bytes, entry as Node) {
     while (isNode($child)) {
         def tag as string init localName($child.name);
         if ($tag == "t") {
-            $parts[] = xmlUnescape(byteText($src, $child.openEnd, $child.innerEnd));
+            $parts[] = xstringText(nodeRawText($src, $child));
         } elseif ($tag == "r") {
             def runText as Node init childNamed($src, $child, "t");
             if (isNode($runText)) {
-                $parts[] = xmlUnescape(byteText($src, $runText.openEnd, $runText.innerEnd));
+                $parts[] = xstringText(nodeRawText($src, $runText));
             }
         }
         $child = nextChild($src, $child.end, $entry.innerEnd);
@@ -853,8 +853,14 @@ func isDateFormatId(numFmtId as string, custom as map of string to bool) {
 func looksLikeDateFormat(code as string) {
     def inQuote as bool init false;
     def inBracket as bool init false;
+    def skip as bool init false;
     for (def ch in strings.chars($code)) {
-        if ($ch == "\"") {
+        if ($skip) {
+            $skip = false;
+        } elseif (not $inQuote and ($ch == "\\" or $ch == "_" or $ch == "*")) {
+            # The next character is a literal, a width or a fill.
+            $skip = true;
+        } elseif ($ch == "\"") {
             $inQuote = not $inQuote;
         } elseif ($ch == "[") {
             $inBracket = true;
@@ -959,7 +965,8 @@ func readXlsxSheet(
  * @param sheetData {Node} the `<sheetData>` element
  * @param look {XlsxLookups} the workbook's shared strings and styles
  * @return {Sheet} the sheet
- * @throws {Error} kind "limit" when there are too many cells
+ * @throws {Error} kind "limit" when there are too many cells, or the shared
+ *   formulas expand past `MAX_SHARED_TEXT`
  */
 func xlsxSheetRows(
     name as string,
@@ -975,26 +982,38 @@ func xlsxSheetRows(
     def runs as map of int to list of StyleRun init {};
     def table as list of Style init defaultStyleTable();
     def interned as map of int to int init {};
+    def groups as map of string to SharedFormula init {};
+    def sharedText as int init 0;
     def count as int init 0;
     def rowCount as int init 0;
     def colCount as int init 0;
-    def rowIndex as int init 0;
+    def rowIndex as int init -1;
     def rowNode as Node init nextChild($src, $sheetData.openEnd, $sheetData.innerEnd);
     while (isNode($rowNode)) {
         if (localName($rowNode.name) != "row") {
             $rowNode = nextChild($src, $rowNode.end, $sheetData.innerEnd);
             continue;
         }
-        $rowIndex = xlsxRowIndex($src, $rowNode, $rowIndex);
+        $rowIndex = xlsxRowIndex($src, $rowNode, $rowIndex + 1);
         def got as RowCells init readXlsxRow($src, $rowNode, $rowIndex, $namespaces, $look);
         $count = $count + len($got.placed);
         checkSheetCells($name, $count);
+        for (def one in $got.shared) {
+            if ($one.source != "") {
+                $groups[$one.group] = sharedFormulaOf($got.placed[$one.index].at, $one.source);
+            }
+        }
+        if (len($got.shared) > 0) {
+            $got = withSharedSources($got, $groups, $name, $sharedText);
+            $sharedText = $got.expanded;
+        }
         for (def p in $got.placed) {
+            if (not onGrid($p.at) or isEmpty($p.value)) {
+                continue;
+            }
             def r as int init $p.at.row;
             def c as int init $p.at.col;
-            if (not onGrid($p.at)) {
-                continue;
-            } elseif (not maps.has($cells, $r)) {
+            if (not maps.has($cells, $r)) {
                 $cells[$r] = CellRow{cols: [$c], values: [$p.value]};
             } elseif ($cells[$r].cols[len($cells[$r].cols) - 1] < $c) {
                 $cells[$r].cols[] = $c;
@@ -1019,24 +1038,23 @@ func xlsxSheetRows(
                 $table[] = $look.cellStyles[$one.xf];
                 $interned[$one.xf] = len($table) - 1;
             }
-            def pick as int init $interned[$one.xf];
             def n as int init 0;
             if (maps.has($runs, $c)) {
                 $n = len($runs[$c]);
             }
             if ($n == 0) {
-                $runs[$c] = [StyleRun{first: $r, last: $r, index: $pick}];
-            } elseif ($runs[$c][$n - 1].last == $r - 1 and $runs[$c][$n - 1].index == $pick) {
+                $runs[$c] = [StyleRun{first: $r, last: $r, index: $interned[$one.xf]}];
+            } elseif ($runs[$c][$n - 1].last == $r - 1 and $runs[$c][$n - 1].index ==
+                $interned[$one.xf]) {
                 $runs[$c][$n - 1].last = $r;
             } elseif ($runs[$c][$n - 1].last < $r) {
-                $runs[$c][] = StyleRun{first: $r, last: $r, index: $pick};
+                $runs[$c][] = StyleRun{first: $r, last: $r, index: $interned[$one.xf]};
             } else {
-                $runs[$c] = runsWith($runs[$c], $r, $r, $pick);
+                $runs[$c] = runsWith($runs[$c], $r, $r, $interned[$one.xf]);
             }
             $rowCount = math.max($rowCount, $r + 1);
             $colCount = math.max($colCount, $c + 1);
         }
-        $rowIndex = $rowIndex + 1;
         $rowNode = nextChild($src, $rowNode.end, $sheetData.innerEnd);
     }
     return Sheet{
@@ -1063,11 +1081,16 @@ func xlsxSheetRows(
  * @param root {Node} the `<worksheet>` element
  * @param colCount {int} the sheet's width, in columns
  * @return {SheetLayout} the layout
+ * @throws {Error} kind "limit" when the `<col>` spans cover more columns than
+ *   the grid has
  */
 func readXlsxLayout(src as bytes, root as Node, colCount as int) {
     def out as SheetLayout init plainLayout();
     def cols as Node init childNamed($src, $root, "cols");
     if (isNode($cols)) {
+        # A column has one width, so more spans than columns means they overlap,
+        # and a small file could ask for billions of assignments.
+        def covered as int init 0;
         for (def col in childNodes($src, $cols.openEnd, $cols.innerEnd)) {
             if (localName($col.name) != "col") {
                 continue;
@@ -1077,6 +1100,10 @@ func readXlsxLayout(src as bytes, root as Node, colCount as int) {
             def last as int init math.min(indexAttr($src, $col, "max"), $colCount);
             if ($width <= 0.0 or $width > MAX_COLUMN_WIDTH or $first < 1) {
                 continue;
+            }
+            $covered = $covered + math.max($last - $first + 1, 0);
+            if ($covered > MAX_COLUMN + 1) {
+                failLimit("the sheet's <cols> cover more columns than a sheet has");
             }
             for (def c in ($first - 1)..math.max($last, $first - 1)) {
                 $out.columnWidths[columnName($c)] = $width;
@@ -1210,10 +1237,31 @@ def struct XlsxLookups {
  *
  * @field placed {list of Placed} the cells that hold something
  * @field styled {list of StyledXf} the cells whose style is not the default
+ * @field shared {list of SharedUse} the cells of shared formula groups
+ * @field expanded {int} the characters of the sheet's shared expressions
+ *   written out so far
  */
 def struct RowCells {
     placed as list of Placed,
-    styled as list of StyledXf
+    styled as list of StyledXf,
+    shared as list of SharedUse,
+    expanded as int
+};
+
+/**
+ * A cell of a shared formula group: one cell holds the text, the others only
+ * the group's number.
+ *
+ * @field index {int} the cell's place in the row's `placed`
+ * @field group {string} the group's `si`
+ * @field source {string} the expression, `""` in a cell that only uses it
+ * @field plain {Value} the cached value, for a group nothing defines
+ */
+def struct SharedUse {
+    index as int,
+    group as string,
+    source as string,
+    plain as Value
 };
 
 /**
@@ -1252,11 +1300,14 @@ func readXlsxRow(
                 $look.shared,
                 $look.dateStyles,
                 $look.date1904),
-            styled: readXlsxRowStyles($src, $rowNode, $rowIndex, $look.cellStyles)
+            styled: readXlsxRowStyles($src, $rowNode, $rowIndex, $look.cellStyles),
+            shared: [],
+            expanded: 0
         };
     }
     def placed as list of Placed init [];
     def styled as list of StyledXf init [];
+    def shared as list of SharedUse init [];
     def colIndex as int init 0;
     for (def cellNode in xml.children($tree)) {
         if (localName(xml.tag($cellNode)) != "c") {
@@ -1269,6 +1320,12 @@ func readXlsxRow(
             $look.shared,
             $look.dateStyles,
             $look.date1904);
+        if (isFormula($v)) {
+            def member as SharedUse init sharedUseOf($cellNode, len($placed), $look);
+            if ($member.group != "") {
+                $shared[] = $member;
+            }
+        }
         if (not isEmpty($v)) {
             $placed[] = Placed{at: $at, value: $v};
         }
@@ -1277,7 +1334,79 @@ func readXlsxRow(
             $styled[] = StyledXf{at: $at, xf: $xf};
         }
     }
-    return RowCells{placed: $placed, styled: $styled};
+    return RowCells{placed: $placed, styled: $styled, shared: $shared, expanded: 0};
+}
+
+/**
+ * A row with the expression of every shared formula cell written out.
+ *
+ * @param got {RowCells} the row
+ * @param groups {map of string to SharedFormula} the groups defined so far, by `si`
+ * @param name {string} the sheet name, for the message
+ * @param sofar {int} the characters written out for the rows before
+ * @return {RowCells} the row; a cell whose group nothing defines holds its
+ *   cached value
+ * @throws {Error} kind "limit" when the sheet expands past `MAX_SHARED_TEXT`
+ */
+func withSharedSources(
+    got as RowCells,
+    groups as map of string to SharedFormula,
+    name as string,
+    sofar as int) {
+    def out as RowCells init $got;
+    $out.expanded = $sofar;
+    for (def one in $got.shared) {
+        if ($one.source != "") {
+            continue;
+        }
+        if (not maps.has($groups, $one.group)) {
+            $out.placed[$one.index].value = $one.plain;
+            continue;
+        }
+        def at as Ref init $got.placed[$one.index].at;
+        def source as string init sharedSourceAt($groups[$one.group], $at);
+        $out.expanded = $out.expanded + len($source);
+        checkSharedText($name, $out.expanded);
+        $out.placed[$one.index].value = formula($source, asString($got.placed[$one.index].value));
+    }
+    return $out;
+}
+
+/**
+ * What a formula cell contributes to its shared formula group.
+ *
+ * @param cellNode {xml.Value} the decoded cell element, which has an `<f>`
+ * @param index {int} the cell's place in the row's `placed`
+ * @param look {XlsxLookups} the tables the cell refers to
+ * @return {SharedUse} the cell, its `group` `""` when the formula is its own
+ */
+func sharedUseOf(cellNode as xml.Value, index as int, look as XlsxLookups) {
+    def source as string init treeChildText($cellNode, "f");
+    def plain as Value init Value.Empty;
+    if ($source == "") {
+        $plain = xlsxTreePlainValue($cellNode, $look.shared, $look.dateStyles, $look.date1904);
+    }
+    return SharedUse{
+        index: $index,
+        group: sharedGroupOf($cellNode),
+        source: $source,
+        plain: $plain
+    };
+}
+
+/**
+ * The shared formula group a decoded `<c>` belongs to.
+ *
+ * @param cellNode {xml.Value} the decoded cell element, which has an `<f>`
+ * @return {string} the group's `si`, or `""` when the formula is its own
+ */
+func sharedGroupOf(cellNode as xml.Value) {
+    def node as xml.Value init xml.get($cellNode, "*:f");
+    if (not xml.hasAttr($node, "t") or not xml.hasAttr($node, "si") or
+        xml.attr($node, "t") != "shared") {
+        return "";
+    }
+    return strings.trim(xml.attr($node, "si"));
 }
 
 /**
@@ -1460,18 +1589,25 @@ func xlsxCellValue(
         $kind = "n";
     }
     def rawValue as string init childNodeText($src, $cellNode, "v");
+    if ($kind == "str") {
+        $rawValue = xstringText($rawValue);
+    }
     def formulaNode as Node init childNamed($src, $cellNode, "f");
 
+    def source as string init "";
     if (isNode($formulaNode)) {
-        def source as string init xmlUnescape(byteText(
-            $src,
-            $formulaNode.openEnd,
-            $formulaNode.innerEnd));
+        $source = nodeRawText($src, $formulaNode);
+    }
+    # An <f> with no text uses another cell's expression, which this walk of a
+    # damaged row does not follow: the cached value is what is left.
+    if ($source != "") {
         def cached as string init $rawValue;
         if ($kind == "s") {
             $cached = sharedString($shared, $rawValue);
         } elseif ($kind == "inlineStr") {
             $cached = inlineString($src, $cellNode);
+        } elseif ($kind == "b") {
+            $cached = asString(xlsxBoolValue($rawValue));
         }
         return Value.Formula{source: $source, cached: $cached};
     }
@@ -1500,7 +1636,41 @@ func childNodeText(src as bytes, parent as Node, name as string) {
     if (not isNode($child)) {
         return "";
     }
-    return xmlUnescape(byteText($src, $child.openEnd, $child.innerEnd));
+    return nodeRawText($src, $child);
+}
+
+/** An escaped UTF-16 unit in an OOXML string: `_x000D_` is a carriage return. */
+def const XSTRING_RE as string init '_x[0-9A-Fa-f]{4}_';
+
+/**
+ * Text from an OOXML string, its `_xHHHH_` escapes resolved.
+ *
+ * Excel writes a character XML cannot hold this way, and `_x005F_` for an
+ * underscore that would otherwise start an escape. An escape that names no
+ * character (half of a surrogate pair, `_x0000_`) stays as written.
+ *
+ * @param body {string} the text as stored
+ * @return {string} the text
+ * @example
+ *   xstringText("a_x000D_b");   # "a\rb"
+ */
+func xstringText(body as string) {
+    if (not strings.contains($body, "_x")) {
+        return $body;
+    }
+    def out as list of string init [];
+    def at as int init 0;
+    for (def m in regex.findAll(XSTRING_RE, $body)) {
+        def ch as string init numericEntity("#" + $m.text[1..6]);
+        if ($ch == "") {
+            continue;
+        }
+        $out[] = $body[$at..$m.start];
+        $out[] = $ch;
+        $at = $m.end;
+    }
+    $out[] = $body[$at..];
+    return strings.join($out, "");
 }
 
 /**

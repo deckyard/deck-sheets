@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - reading a sheet one row at a time.
 # Spliced into sheets.j via include - not a standalone module.
@@ -131,7 +131,9 @@ func openWholeSheetRows(raw as bytes, kind as Format, sheetName as string) {
         $parts[] = odsRowMarkup($line, $unstyled);
     }
     $parts[] = "</rows>";
-    def src as bytes init partsBytes($parts);
+    # Not partsBytes: this markup never leaves the cursor, and delimited text
+    # may hold characters a written file could not.
+    def src as bytes init encoding.encode("utf-8", strings.join($parts, ""));
     def root as Node init rootNode($src);
     if (not isNode($root)) {
         fail("the sheet has no rows to read");
@@ -169,14 +171,7 @@ func readerOver(src as bytes, from as int, limit as int, kind as Format) {
                 $cut = $at + ROW_WINDOW;
             }
         }
-        try {
-            $rest[] = byteText($src, $at, $cut);
-        } catch (e) {
-            if (isGeneric($e.kind)) {
-                throw $e;
-            }
-            fail("the sheet's rows are not UTF-8: " + $e.message);
-        }
+        $rest[] = byteText($src, $at, $cut);
         $at = $cut;
     }
     return RowReader{
@@ -315,7 +310,7 @@ func declaredPrefixes(src as bytes, nodes as list of Node) {
         }
         def tree as xml.Value init xml.element("empty");
         try {
-            $tree = xml.decodeWith($tag, xml.DecodeOptions{namespaces: $out});
+            $tree = xml.decode($tag, xml.DecodeOptions{namespaces: $out});
         } catch (e) {
             if (isGeneric($e.kind)) {
                 throw $e;
@@ -430,14 +425,23 @@ func widen(r as RowReader) {
  *
  * @param r {RowReader} the cursor
  * @return {Node} the row element, or a node pointing at nothing
+ * @throws {Error} kind "limit" when row groups nest past `MAX_NESTING`
  */
 func peekRow(r as RowReader) {
     def child as Node init nextChild($r.src, $r.at, $r.limit);
+    def groups as int init 0;
     while (isNode($child)) {
         if (isRowElement($child)) {
             return $child;
         }
-        $child = nextChild($r.src, $child.end, $r.limit);
+        def from as int init $child.end;
+        if (isRowContainer(localName($child.name))) {
+            # The rows of a group are the table's rows: look inside it.
+            $groups = $groups + 1;
+            checkDepth($groups, "row groups");
+            $from = $child.openEnd;
+        }
+        $child = nextChild($r.src, $from, $r.limit);
     }
     return missingNode();
 }
@@ -498,16 +502,24 @@ export func nextRow(r as RowReader) as RowReader {
  */
 func odsRowValues(r as RowReader, rowNode as Node) {
     def out as list of Value init [];
+    def col as int init 0;
     def cellNode as Node init nextChild($r.src, $rowNode.openEnd, $rowNode.innerEnd);
-    while (isNode($cellNode)) {
-        def tag as string init localName($cellNode.name);
-        if ($tag == "table-cell" or $tag == "covered-table-cell") {
-            def span as int init repeatCount($r.src, $cellNode, "number-columns-repeated");
-            def v as Value init odsCellValue($r.src, $cellNode);
-            for (def i in 0..$span) {
+    while (isNode($cellNode) and $col <= MAX_COLUMN) {
+        def span as int init odsCellSpan($r.src, $cellNode);
+        def v as Value init Value.Empty;
+        if ($span > 0) {
+            $v = odsCellValue($r.src, $cellNode);
+        }
+        if (not isEmpty($v)) {
+            while (len($out) < $col) {
+                $out[] = Value.Empty;
+            }
+            # Clamped as the whole read clamps a repeated value.
+            for (def i in 0..math.min(math.min($span, MAX_REPEAT), MAX_COLUMN + 1 - $col)) {
                 $out[] = $v;
             }
         }
+        $col = $col + $span;
         $cellNode = nextChild($r.src, $cellNode.end, $rowNode.innerEnd);
     }
     return trimTrailingEmpty($out);
@@ -535,15 +547,23 @@ func odsRowValues(r as RowReader, rowNode as Node) {
 func xlsxRowValues(r as RowReader, rowNode as Node) {
     def out as list of Value init [];
     def tree as xml.Value init decodeLeaf($r.src, $rowNode, $r.namespaces);
+    def next as int init 0;
     for (def cellNode in xml.children($tree)) {
         if (localName(xml.tag($cellNode)) != "c") {
             continue;
         }
-        def col as int init xlsxTreeColumn($cellNode, len($out));
-        while (len($out) < $col) {
+        def col as int init xlsxTreeColumn($cellNode, $next);
+        $next = $col + 1;
+        if ($col > MAX_COLUMN) {
+            continue;
+        }
+        while (len($out) <= $col) {
             $out[] = Value.Empty;
         }
-        $out[] = xlsxTreeCellValue($cellNode, $r.shared, $r.dateStyles, $r.date1904);
+        def v as Value init xlsxTreeCellValue($cellNode, $r.shared, $r.dateStyles, $r.date1904);
+        if (not isEmpty($v)) {
+            $out[$col] = $v;
+        }
     }
     return trimTrailingEmpty($out);
 }
@@ -575,6 +595,9 @@ func xlsxTreeColumn(cellNode as xml.Value, fallback as int) {
  * Children are matched on their local names, as the scanner matches them, so
  * a sheet written with a prefix (`<x:c><x:v>`) reads the same.
  *
+ * A cell that uses another cell's shared formula has no expression of its own:
+ * its `source` is `""`, which the whole read fills in afterwards.
+ *
  * @param cellNode {xml.Value} the decoded cell element
  * @param shared {SharedTable} the shared string table
  * @param dateStyles {map of string to bool} which style indices mean a date
@@ -586,23 +609,55 @@ func xlsxTreeCellValue(
     shared as SharedTable,
     dateStyles as map of string to bool,
     date1904 as bool) {
+    if (not xml.has($cellNode, "*:f")) {
+        return xlsxTreePlainValue($cellNode, $shared, $dateStyles, $date1904);
+    }
+    def source as string init treeChildText($cellNode, "f");
+    if ($source == "" and sharedGroupOf($cellNode) == "") {
+        return xlsxTreePlainValue($cellNode, $shared, $dateStyles, $date1904);
+    }
+    def kind as string init "n";
+    if (xml.hasAttr($cellNode, "t")) {
+        $kind = xml.attr($cellNode, "t");
+    }
+    def cached as string init treeChildText($cellNode, "v");
+    if ($kind == "s") {
+        $cached = sharedString($shared, $cached);
+    } elseif ($kind == "str") {
+        $cached = xstringText($cached);
+    } elseif ($kind == "inlineStr" and xml.has($cellNode, "*:is")) {
+        $cached = treeRunText(xml.get($cellNode, "*:is"));
+    } elseif ($kind == "b") {
+        $cached = asString(xlsxBoolValue($cached));
+    }
+    return Value.Formula{source: $source, cached: $cached};
+}
+
+/**
+ * The value a decoded `<c>` holds, its formula aside.
+ *
+ * @param cellNode {xml.Value} the decoded cell element
+ * @param shared {SharedTable} the shared string table
+ * @param dateStyles {map of string to bool} which style indices mean a date
+ * @param date1904 {bool} whether the workbook uses the 1904 date system
+ * @return {Value} the value
+ */
+func xlsxTreePlainValue(
+    cellNode as xml.Value,
+    shared as SharedTable,
+    dateStyles as map of string to bool,
+    date1904 as bool) {
     def kind as string init "n";
     if (xml.hasAttr($cellNode, "t")) {
         $kind = xml.attr($cellNode, "t");
     }
     def rawValue as string init treeChildText($cellNode, "v");
+    if ($kind == "str") {
+        $rawValue = xstringText($rawValue);
+    }
     def inline as string init "";
     if (xml.has($cellNode, "*:is")) {
         $inline = treeRunText(xml.get($cellNode, "*:is"));
-    }
-    if (xml.has($cellNode, "*:f")) {
-        def cached as string init $rawValue;
-        if ($kind == "s") {
-            $cached = sharedString($shared, $rawValue);
-        } elseif ($kind == "inlineStr") {
-            $cached = $inline;
-        }
-        return Value.Formula{source: treeChildText($cellNode, "f"), cached: $cached};
     }
     match ($kind) {
         when "s" { return xlsxSharedValue($shared, $rawValue); }
@@ -644,9 +699,9 @@ func treeRunText(entry as xml.Value) {
     for (def child in xml.children($entry)) {
         def tag as string init localName(xml.tag($child));
         if ($tag == "t") {
-            $parts[] = xml.text($child);
+            $parts[] = xstringText(xml.text($child));
         } elseif ($tag == "r") {
-            $parts[] = treeChildText($child, "t");
+            $parts[] = xstringText(treeChildText($child, "t"));
         }
     }
     return strings.join($parts, "");

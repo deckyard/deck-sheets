@@ -48,8 +48,12 @@ so the code is taken apart on write and rebuilt on read; see
 Line ends in cell text follow the XML rule in all three XML formats, whole
 or streamed: a CR LF pair and a lone CR read as LF, so a header saved as
 `"Unit \r\nprice"` reads as `"Unit \nprice"`. A CR written as the
-reference `&#13;` is kept. The writers put a CR into the XML as it is, so it
-also reads back as LF.
+reference `&#13;` is kept. The XLSX and Gnumeric writers keep a CR in a text; in
+ODS a line break is a paragraph, so CR LF and CR come back as LF.
+
+A control character has no place in XML. XLSX text carries it as `_x0001_`,
+Excel™'s escape, which the readers resolve; an ODS or Gnumeric file with one, or
+a formula or style holding one, is refused on write.
 
 ## OpenDocument (.ods)
 
@@ -64,8 +68,15 @@ A ZIP container of XML. The reader tolerates a missing `mimetype` member
   spaces is `<text:s/>`, and tabs and line breaks have their own elements. The
   reader keeps document order, so `a<text:span>B</text:span>b` reads as `aBb`,
   not `abB`.
+- **White space.** ODF collapses spaces, so the writer puts leading, trailing
+  and repeated ones into `<text:s/>` and a tab into `<text:tab/>`.
+- **Row and column groups**, nested ones included, are read as their rows and
+  columns; the grouping itself is not kept.
 - **Number styles** are read from both `content.xml` and `styles.xml`, and a
-  column's `table:default-cell-style-name` applies to cells that name no style.
+  column's `table:default-cell-style-name` applies to cells that name no style,
+  down to the last row that holds something.
+- **A formula's cached result** is the cell's typed value (`office:value`), not
+  the displayed text, which is rounded and in the writer's locale.
 
 The writer puts `mimetype` first and uncompressed, as ODF requires; see
 [The ZIP container](../internal/zip.md).
@@ -86,11 +97,18 @@ shared string table and an indexed style sheet.
 - **A date is a number with a date format.** The reader resolves `c/@s`
   through `cellXfs` to a `numFmtId`, treats built-in formats 14-22 and 45-47 as
   dates, and checks a custom format code for date tokens outside quoted
-  literals. `46297` and `2026-10-02` differ only in that style. The writer adds
-  the two date formats it needs.
+  and escaped literals. `46297` and `2026-10-02` differ only in that style. The
+  writer adds the date formats it needs. A date past 2262-04-11, the end of
+  `time.Time`, reads as its number.
+- **A formula's cached result** is written in its type: a number, `TRUE` and
+  `FALSE` as a boolean, and an ISO date as a serial when the cell has a date
+  format. Any other result is text. A cached date reads back as its serial,
+  which `asTime` takes.
+- **A shared formula** is one expression stored for a range. Every cell of the
+  range reads with its own; see [Formulas](formulas.md#shared-formulas).
 - **Absent cells are not written.** A cell carries its own reference, and the
   reader trusts `r` over position.
-- **Excel™'s extension attributes** (`x14ac:dyDescent` on nearly every row of a
+- **Excel's extension attributes** (`x14ac:dyDescent` on nearly every row of a
   file Excel 2010 or later saved) are declared on `<worksheet>`; both readers
   carry those declarations into each row they decode.
 - **Built-in number formats** are written by their id, as Excel writes them,
@@ -150,7 +168,8 @@ One gzipped XML document; an uncompressed one is read too.
 
 Cells are addressed by zero-based `Row` and `Col` attributes. A formula is
 stored as its expression with a leading `=`, and Gnumeric recalculates on
-open, so there is no cached result to store.
+open, so there is no cached result to store. A formula stored once for several
+cells (`ExprID`) reads in each of them.
 
 Styles are a `<gnm:Styles>` block of rectangular regions before the cells,
 each naming a span of rows and columns and the style its cells take. The

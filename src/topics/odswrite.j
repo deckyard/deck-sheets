@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the OpenDocument spreadsheet writer.
 # Spliced into sheets.j via include - not a standalone module.
@@ -27,13 +27,14 @@ def const DATETIME_STYLE as string init "ceDateTime";
 /**
  * Write a workbook as an ODS container.
  *
- * The container is assembled with this deck's own ZIP writer rather than
- * `archive.pack`, because ODF requires `mimetype` first and uncompressed and
- * `archive.pack` cannot do either. See `zip.j`.
+ * ODF requires `mimetype` as the first member and uncompressed, so it is a
+ * stored member; see `zip.j`. A run of spaces and a tab are kept, and a line
+ * break of any kind becomes a paragraph.
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the `.ods` file
- * @throws {Error} kind "sheets" when the workbook has no sheets
+ * @throws {Error} kind "sheets" when the workbook has no sheets, or holds a
+ *   character XML cannot carry
  * @example
  *   fs.writeBytes("out.ods", writeOds($wb));
  */
@@ -688,14 +689,62 @@ func odsCellMarkup(v as Value, styleName as string) {
  * @return {string} the paragraphs
  */
 func odsParagraphs(shown as string) {
-    if (not strings.contains($shown, "\n")) {
-        return tagText("text:p", $shown);
+    def body as string init $shown;
+    if (strings.contains($body, "\r")) {
+        $body = strings.replace(strings.replace($body, "\r\n", "\n"), "\r", "\n");
     }
     def parts as list of string init [];
-    for (def line in strings.split($shown, "\n")) {
-        $parts[] = tagText("text:p", $line);
+    for (def line in strings.split($body, "\n")) {
+        $parts[] = "<text:p>" + odsLineMarkup($line) + "</text:p>";
     }
     return strings.join($parts, "");
+}
+
+/**
+ * One line of a cell's text, its white space kept.
+ *
+ * ODF collapses a run of spaces to one, drops them at the ends of a paragraph
+ * and reads a tab as a space, so those are written as `<text:s/>` and
+ * `<text:tab/>`.
+ *
+ * @param line {string} the line, with no line break in it
+ * @return {string} the paragraph's content
+ */
+func odsLineMarkup(line as string) {
+    if (not strings.contains($line, "\t") and not strings.contains($line, "  ") and
+        not strings.startsWith($line, " ") and not strings.endsWith($line, " ")) {
+        return textEscape($line);
+    }
+    def parts as list of string init [];
+    def at as int init 0;
+    for (def m in regex.findAll("\t|^ +|  +| +$", $line)) {
+        $parts[] = textEscape($line[$at..$m.start]);
+        if ($m.text == "\t") {
+            $parts[] = "<text:tab/>";
+        } else {
+            $parts[] = odsSpaces(len($m.text));
+        }
+        $at = $m.end;
+    }
+    $parts[] = textEscape($line[$at..]);
+    return strings.join($parts, "");
+}
+
+/**
+ * A run of spaces as `<text:s/>` elements.
+ *
+ * @param count {int} how many spaces
+ * @return {string} the elements, each at most the `MAX_REPEAT` the reader expands
+ */
+func odsSpaces(count as int) {
+    def out as string init "";
+    def rest as int init $count;
+    while ($rest > 0) {
+        def run as int init math.min($rest, MAX_REPEAT);
+        $out = $out + tagEmpty("text:s", {"text:c": convert.toString($run)});
+        $rest = $rest - $run;
+    }
+    return $out;
 }
 
 /**

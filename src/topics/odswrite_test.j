@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for odswrite.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -145,4 +145,16 @@ func testOdsStylesSurviveAlongsideValuesAndFormulas() {
     assertFixtureSurvived($back, true);
     testing.assertTrue(styleAt(sheetByName($back, "Sheet1"), "B1").bold);
     testing.assertFalse(styleAt(sheetByName($back, "Sheet1"), "A2").bold);
+}
+
+func testOdsKeepsSpacesTabsAndLineBreaks() {
+    for (def body in ["  a  b ", "a\tb", "a\nb", " ", "x" + strings.replicate(" ", 5000) + "y"]) {
+        testing.assertEqual(textThrough($body, Format.Ods), $body);
+    }
+    testing.assertEqual(textThrough("a\r\nb\rc", Format.Ods), "a\nb\nc");
+    testing.assertEqual(
+        odsParagraphs("a  b\tc "),
+        '<text:p>a<text:s text:c="2"/>b<text:tab/>c<text:s text:c="1"/></text:p>');
+    testing.assertEqual(odsLineMarkup("a b"), "a b");
+    testing.assertEqual(odsSpaces(MAX_REPEAT + 1), '<text:s text:c="4096"/><text:s text:c="1"/>');
 }

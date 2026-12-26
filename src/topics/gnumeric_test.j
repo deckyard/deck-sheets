@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for gnumeric.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -418,4 +418,33 @@ func testCrLfInGnumericTextReadsAsLf() {
         "</gnm:Sheets></gnm:Workbook>";
     def s as Sheet init sheetByName(readGnumeric(encoding.encode("utf-8", $document)), "S");
     testing.assertEqual(asString(cell($s, "A1")), "Unit \nprice");
+}
+
+/**
+ * A Gnumeric document with one sheet around some cells.
+ *
+ * @param cells {string} the `<gnm:Cell>` elements
+ * @return {Sheet} the sheet as read
+ */
+func gnumericCells(cells as string) {
+    return readGnumeric(encoding.encode(
+        "utf-8",
+        '<gnm:Workbook xmlns:gnm="http://www.gnumeric.org/v10.dtd"><gnm:Sheets><gnm:Sheet>' +
+            "<gnm:Name>S</gnm:Name><gnm:Cells>" + $cells +
+            "</gnm:Cells></gnm:Sheet></gnm:Sheets></gnm:Workbook>")).sheets[0];
+}
+
+func testGnumericReadsASharedExpressionInEveryCell() {
+    def s as Sheet init gnumericCells('<gnm:Cell Row="0" Col="1" ExprID="1">=A1*2</gnm:Cell>' +
+        '<gnm:Cell Row="1" Col="1" ExprID="1"/><gnm:Cell Row="2" Col="1" ExprID="9"/>');
+    testing.assertEqual(cell($s, "B1"), formula("A1*2", ""));
+    testing.assertEqual(cell($s, "B2"), formula("A2*2", ""));
+    testing.assertTrue(isEmpty(cell($s, "B3")));
+}
+
+func testAGnumericStringIsKeptAsItStands() {
+    def s as Sheet init sheetOf("S", [[text("  a b "), text("=1+1")]]);
+    def back as Sheet init readGnumeric(writeGnumeric(addSheet(newWorkbook(), $s))).sheets[0];
+    testing.assertEqual(cell($back, "A1"), text("  a b "));
+    testing.assertEqual(cell($back, "B1"), text("=1+1"));
 }

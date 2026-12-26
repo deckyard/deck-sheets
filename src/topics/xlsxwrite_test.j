@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for xlsxwrite.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -194,4 +194,123 @@ func testAFrozenPaneSelectsItsFirstScrollingCell() {
     testing.assertTrue(strings.contains(
         $doc,
         "<selection pane=\"bottomRight\" activeCell=\"D3\" sqref=\"D3\"/>"));
+}
+
+func testADateWithAnOffsetIsWrittenAsItsOwnDay() {
+    def at as time.Time init time.fromIso("2026-10-02T23:30:00-05:00");
+    def wb as Workbook init addSheet(newWorkbook(), sheetOf("S", [[date($at)]]));
+    for (def kind in [Format.Xlsx, Format.Gnumeric, Format.Ods]) {
+        # Gnumeric gives the serial back, not a date.
+        def back as Sheet init readFormat(writeFormat($wb, $kind), $kind).sheets[0];
+        testing.assertEqual(asNumber(cell($back, "A1")), 46297.0);
+    }
+}
+
+/**
+ * A text cell after a round trip through a format.
+ *
+ * @param body {string} the text
+ * @param kind {Format} the format to write and read
+ * @return {string} what comes back
+ */
+func textThrough(body as string, kind as Format) {
+    def wb as Workbook init addSheet(newWorkbook(), sheetOf("S", [[text($body)]]));
+    return asString(cell(readFormat(writeFormat($wb, $kind), $kind).sheets[0], "A1"));
+}
+
+func testXlsxTextKeepsEveryCharacter() {
+    def control as string init convert.fromCodepoint(1);
+    for (def body in ["a" + $control + "b", "a\r\nb", "_x0041_", "_x0041_x0042_", "x_x_\t"]) {
+        testing.assertEqual(textThrough($body, Format.Xlsx), $body);
+    }
+    testing.assertEqual(xstringText("a_x0001_"), "a" + $control);
+    testing.assertEqual(xstringEscape("a" + $control + "\r"), "a_x0001__x000D_");
+    testing.assertEqual(hexUnit(65535), "FFFF");
+}
+
+func testAFormulaKeepsItsLineBreakAndTab() {
+    def source as string init "\"a\nb\tc\"&1";
+    def wb as Workbook init addSheet(newWorkbook(), sheetOf("S", [[formula($source, "")]]));
+    for (def kind in [Format.Xlsx, Format.Ods]) {
+        def back as Sheet init readFormat(writeFormat($wb, $kind), $kind).sheets[0];
+        assertFormulaSource($back, "A1", $source);
+    }
+}
+
+func writeAControlCharacterToOds() {
+    textThrough("a" + convert.fromCodepoint(1), Format.Ods);
+}
+
+func writeAControlCharacterToGnumeric() {
+    textThrough("a" + convert.fromCodepoint(1), Format.Gnumeric);
+}
+
+func testACharacterXmlCannotHoldIsRefused() {
+    testing.assertThrows("writeAControlCharacterToOds", ERROR_KIND);
+    testing.assertThrows("writeAControlCharacterToGnumeric", ERROR_KIND);
+}
+
+func testAStyledDateKeepsItsStyleAndStaysADate() {
+    def day as time.Time init time.fromIso("2026-10-02T00:00:00Z");
+    def s as Sheet init sheetOf("S", [[date($day), date($day), stamp($day), number(1.0)]]);
+    $s = setStyle($s, "A1", withBold(style(), true));
+    $s = setStyle($s, "C1", withBold(style(), true));
+    $s = setStyle($s, "D1", withBold(style(), true));
+    def back as Sheet init readXlsx(writeXlsx(addSheet(newWorkbook(), $s))).sheets[0];
+    testing.assertEqual(asString(cell($back, "A1")), "2026-10-02");
+    testing.assertTrue(styleAt($back, "A1").bold);
+    testing.assertTrue(styleAt($back, "C1").bold);
+    testing.assertTrue(isDateFormat(styleAt($back, "C1")));
+    testing.assertFalse(styleAt($back, "B1").bold);
+    testing.assertEqual(cell($back, "D1"), number(1.0));
+    testing.assertEqual(styleAt($back, "A1").format, stampFormat(cell($s, "A1")));
+    testing.assertEqual(len(xlsxDatedStyles($s)), 2);
+}
+
+/**
+ * The first worksheet part of an XLSX container, as text.
+ *
+ * @param raw {bytes} the container
+ * @return {string} the part
+ */
+func firstSheetPart(raw as bytes) {
+    return encoding.decode("utf-8", unzip($raw)["xl/worksheets/sheet1.xml"]);
+}
+
+func testAFormulasResultIsWrittenInItsType() {
+    def s as Sheet init sheetOf(
+        "S",
+        [
+            [
+                formula("1=1", "TRUE"),
+                formula("1=2", "FALSE"),
+                formula("TODAY()", "2026-10-02"),
+                formula("NOW()", "2026-10-02T12:00:00Z"),
+                formula("TEXT(TODAY(),\"yyyy-mm-dd\")", "2026-10-02")
+            ]
+        ]);
+    $s = setStyle($s, "C1", withFormat(style(), "yyyy-mm-dd"));
+    $s = setStyle($s, "D1", withFormat(style(), "yyyy-mm-dd hh:mm"));
+    def wb as Workbook init addSheet(newWorkbook(), $s);
+    def raw as bytes init writeXlsx($wb);
+    def part as string init firstSheetPart($raw);
+    testing.assertTrue(strings.contains($part, '<c r="A1" t="b"><f>1=1</f><v>1</v></c>'));
+    testing.assertTrue(strings.contains($part, '<c r="B1" t="b"><f>1=2</f><v>0</v></c>'));
+    testing.assertTrue(strings.contains($part, "<f>TODAY()</f><v>46297</v>"));
+    testing.assertTrue(strings.contains($part, "<f>NOW()</f><v>46297.5</v>"));
+    # With no date format it is text, and stays text.
+    testing.assertTrue(strings.contains($part, "<v>2026-10-02</v>"));
+    def back as Sheet init readXlsx($raw).sheets[0];
+    testing.assertEqual(cell($back, "A1"), formula("1=1", "TRUE"));
+    testing.assertEqual(asTime(cell($back, "C1")), time.fromIso("2026-10-02T00:00:00Z"));
+    testing.assertEqual(streamRows($raw, Format.Xlsx, "")[0][0], "TRUE");
+    # A 1904 workbook counts its serials from there.
+    $wb.date1904 = true;
+    testing.assertTrue(strings.contains(firstSheetPart(writeXlsx($wb)), "<v>44835</v>"));
+}
+
+func testOnlyAFormulasDateBecomesASerial() {
+    for (def v in [text("2026-10-02"), formula("A1", "x"), formula("A1", "2026-99-99")]) {
+        testing.assertEqual(withSerialResult($v, false), $v);
+    }
 }

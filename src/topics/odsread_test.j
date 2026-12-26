@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for odsread.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -592,4 +592,126 @@ func testCrLfInOdsTextReadsAsLf() {
         "Sheet1");
     testing.assertEqual(asString(cell($s, "A1")), "Unit \nprice");
     testing.assertEqual(asString(cell($s, "B1")), "a\nb");
+}
+
+/**
+ * The sheet some rows give, whole and streamed the same.
+ *
+ * @param markup {string} what `<table:table>` holds
+ * @return {Sheet} the sheet
+ */
+func odsRowsSheet(markup as string) {
+    def content as bytes init odsDocument('<table:table table:name="Sheet1">' + $markup +
+        "</table:table>");
+    def s as Sheet init readOdsContent($content).sheets[0];
+    def raw as bytes init zip([member("content.xml", $content)]);
+    def streamed as list of list of string init streamRows($raw, Format.Ods, "");
+    for (def r in 0..math.min(len($streamed), 5)) {
+        def whole as list of string init [];
+        for (def v in trimTrailingEmpty(rows($s)[$r])) {
+            $whole[] = asString($v);
+        }
+        testing.assertEqual($streamed[$r], $whole);
+    }
+    return $s;
+}
+
+/** A cell holding the number 1. */
+def const ODS_ONE as string init '<table:table-cell office:value-type="float" ' +
+    'office:value="1"><text:p>1</text:p></table:table-cell>';
+
+func testACellAfterALongEmptyRunKeepsItsPlace() {
+    def down as Sheet init readOdsContent(odsDocument('<table:table table:name="S">' +
+        '<table:table-row table:number-rows-repeated="5000"><table:table-cell/>' +
+        "</table:table-row><table:table-row>" + ODS_ONE +
+        "</table:table-row></table:table>")).sheets[0];
+    testing.assertEqual(cellCount($down), 1);
+    testing.assertEqual(cell($down, "A5001"), number(1.0));
+    def across as Sheet init odsRowsSheet("<table:table-row>" +
+        '<table:table-cell table:number-columns-repeated="5000"/>' + ODS_ONE +
+        "</table:table-row>");
+    testing.assertEqual(cell($across, columnName(5000) + "1"), number(1.0));
+    # A repeated value is still clamped, and what follows it is not moved.
+    def filled as Sheet init odsRowsSheet("<table:table-row>" +
+        strings.replace(
+        ODS_ONE,
+        "<table:table-cell ",
+        '<table:table-cell table:number-columns-repeated="5000" ') + ODS_ONE +
+        "</table:table-row>");
+    testing.assertEqual(cellCount($filled), MAX_REPEAT + 1);
+    testing.assertEqual(cell($filled, columnName(5000) + "1"), number(1.0));
+    testing.assertEqual(clampedBlock(1048576, 16384), Ref{row: 16, col: 4096});
+}
+
+func testRowsInNestedGroupsAreRowsOfTheTable() {
+    def line as string init "<table:table-row>" + ODS_ONE + "</table:table-row>";
+    def s as Sheet init odsRowsSheet("<table:table-header-rows>" + $line +
+        "</table:table-header-rows><table:table-row-group>" + $line +
+        "<table:table-row-group>" + $line + "</table:table-row-group>" +
+        "</table:table-row-group>" + $line);
+    testing.assertEqual(rows($s), [[number(1.0)], [number(1.0)], [number(1.0)], [number(1.0)]]);
+}
+
+func readDeepRowGroups() {
+    odsRowsSheet(strings.replicate("<table:table-row-group>", 200) + "<table:table-row>" +
+        ODS_ONE + "</table:table-row>" + strings.replicate("</table:table-row-group>", 200));
+}
+
+func testRowGroupsAreBounded() {
+    testing.assertThrows("readDeepRowGroups", "limit");
+}
+
+func testColumnsInAGroupKeepTheirWidthAndStyle() {
+    def raw as bytes init encoding.encode(
+        "utf-8",
+        "<office:document-content " + odsTestNamespaces() + "><office:automatic-styles>" +
+            '<style:style style:name="co1" style:family="table-column">' +
+            '<style:table-column-properties style:column-width="105pt"/></style:style>' +
+            '<style:style style:name="ce1" style:family="table-cell">' +
+            '<style:text-properties fo:font-weight="bold"/></style:style>' +
+            "</office:automatic-styles><office:body><office:spreadsheet>" +
+            '<table:table table:name="S"><table:table-column-group><table:table-column/>' +
+            '<table:table-column table:style-name="co1" table:default-cell-style-name="ce1"/>' +
+            "</table:table-column-group><table:table-row><table:table-cell/>" + ODS_ONE +
+            '</table:table-row><table:table-row table:number-rows-repeated="1048574">' +
+            '<table:table-cell table:number-columns-repeated="16384"/></table:table-row>' +
+            '<table:table-row><table:table-cell table:number-columns-repeated="16384"/>' +
+            "</table:table-row></table:table></office:spreadsheet></office:body>" +
+            "</office:document-content>");
+    def s as Sheet init readOdsContent($raw).sheets[0];
+    testing.assertEqual($s.layout.columnWidths, {"B": 20.0});
+    testing.assertTrue(styleAt($s, "B1").bold);
+    # The padding below the data takes no style from its columns.
+    testing.assertEqual($s.rowCount, 1);
+}
+
+func readManyStyledBlanks() {
+    def blank as string init '<table:table-row table:number-rows-repeated="4096">' +
+        '<table:table-cell table:style-name="ce1" table:number-columns-repeated="16"/>' +
+        "</table:table-row>";
+    readOdsContent(encoding.encode(
+        "utf-8",
+        "<office:document-content " + odsTestNamespaces() + "><office:automatic-styles>" +
+            '<style:style style:name="ce1" style:family="table-cell">' +
+            '<style:text-properties fo:font-weight="bold"/></style:style>' +
+            "</office:automatic-styles><office:body><office:spreadsheet>" +
+            '<table:table table:name="S">' + strings.replicate($blank, 16) +
+            "</table:table></office:spreadsheet></office:body></office:document-content>"));
+}
+
+func testStyledBlanksCountTowardsTheCellCap() {
+    testing.assertThrows("readManyStyledBlanks", "limit");
+}
+
+func testAFormulasCachedResultIsTheTypedValue() {
+    def s as Sheet init odsRowsSheet("<table:table-row>" +
+        '<table:table-cell table:formula="of:=1/3" office:value-type="float" ' +
+        'office:value="0.333333333333"><text:p>0,33</text:p></table:table-cell>' +
+        '<table:table-cell table:formula="of:=TRUE()" office:value-type="boolean" ' +
+        'office:boolean-value="true"><text:p>WAHR</text:p></table:table-cell>' +
+        '<table:table-cell table:formula="of:=1/0" office:value-type="string" ' +
+        'office:string-value=""><text:p>#DIV/0!</text:p></table:table-cell></table:table-row>');
+    testing.assertEqual(cell($s, "A1"), formula("1/3", "0.333333333333"));
+    testing.assertEqual(cell($s, "B1"), formula("TRUE()", asString(boolean(true))));
+    testing.assertEqual(cell($s, "C1"), formula("1/0", "#DIV/0!"));
 }
