@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for emit.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -100,4 +100,19 @@ func testBuildingADocumentIsLinearNotQuadratic() {
     testing.assertEqual(len($parts), 20000);
     testing.assertTrue(len($joined) > 20000);
     testing.assertTrue($elapsed < 5000);
+}
+
+func testAttributeWhitespaceIsWrittenAsReferences() {
+    testing.assertEqual(attributeText({"a": "x\ny\tz\r"}), " a=\"x&#10;y&#9;z&#13;\"");
+    testing.assertEqual(attributeEscape("a\nb"), "a&#10;b");
+    testing.assertEqual(textEscape("a\r\nb"), "a&#13;\nb");
+}
+
+func failOnAControlCharacter() {
+    checkXmlText("a" + convert.fromCodepoint(8));
+}
+
+func testPartsBytesRefusesWhatXmlCannotHold() {
+    testing.assertThrows("failOnAControlCharacter", ERROR_KIND);
+    checkXmlText("tab\t, line\n, return\r and \u00E9");
 }

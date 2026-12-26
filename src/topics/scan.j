@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the element scanner the XML codecs walk a document with.
 # Spliced into sheets.j via include - not a standalone module.
@@ -52,6 +52,9 @@ def const DQUOTE_PROBE as bytes init encoding.encode("utf-8", "\"");
 
 /** A single quote as a one-byte buffer. */
 def const SQUOTE_PROBE as bytes init encoding.encode("utf-8", "'");
+
+/** What a comment, a CDATA section and a declaration start with. */
+def const BANG_PROBE as bytes init encoding.encode("utf-8", "<!");
 
 /** The opening of a CDATA section. */
 def const CDATA_PROBE as bytes init encoding.encode("utf-8", "<![CDATA[");
@@ -333,6 +336,8 @@ func nextQuote(src as bytes, from as int, limit as int) {
 /**
  * The offset of the `</name>` that closes an element, counting nesting.
  *
+ * One inside a comment or a CDATA section is text and closes nothing.
+ *
  * @param src {bytes} the whole document
  * @param name {string} the tag as written
  * @param from {int} the offset just past the open tag
@@ -346,9 +351,10 @@ func matchingClose(src as bytes, name as string, from as int, limit as int) {
         return -1;
     }
     # The common case by far: no element of the same name opens inside this
-    # one, so the first close tag is the matching one and the whole search was
-    # two native scans. Only a nested name - an ODS <table:table-cell> inside
-    # a <table:table-cell>, or a <row> inside a <row> - pays for the walk below.
+    # one, and no comment or CDATA section starts, so the first close tag is the
+    # matching one and the whole search was three native scans. Only a nested
+    # name - an ODS <table:table-cell> inside a <table:table-cell>, or a <row>
+    # inside a <row> - or such a section pays for the walk below.
     #
     # The boundary test is what makes this pay: `<row` occurs inside every
     # `<rowBreaks>`, and `<c` inside every `<cols>` and `<customSheetView>`, so
@@ -360,7 +366,7 @@ func matchingClose(src as bytes, name as string, from as int, limit as int) {
     # element of the document.
     def openProbe as bytes init probeOf("<" + $name);
     def nested as int init openTagAt($src, $openProbe, $from, $close);
-    if ($nested < 0) {
+    if ($nested < 0 and indexOfByte($src, BANG_PROBE, $from, $close) < 0) {
         return $close;
     }
     return nestedClose($src, $openProbe, $closeProbe, $from, $limit);
@@ -416,7 +422,11 @@ func openTagAt(src as bytes, openProbe as bytes, from as int, limit as int) {
 }
 
 /**
- * The matching close tag of an element that nests its own name.
+ * The matching close tag of an element that nests its own name, or holds a
+ * comment or a CDATA section, where a tag is only text.
+ *
+ * Works from one close tag to the next, native searches between them, so a
+ * comment at the top of a large sheet does not cost a visit to every tag.
  *
  * @param src {bytes} the whole document
  * @param openProbe {bytes} `<` plus the tag name, as bytes
@@ -428,16 +438,33 @@ func openTagAt(src as bytes, openProbe as bytes, from as int, limit as int) {
 func nestedClose(src as bytes, openProbe as bytes, closeProbe as bytes, from as int, limit as int) {
     def depth as int init 1;
     def at as int init $from;
+    def close as int init -1;
     while ($at < $limit) {
-        def lt as int init indexOfByte($src, LT_PROBE, $at, $limit);
-        if ($lt < 0) {
-            return -1;
+        if ($close < $at) {
+            $close = closeTagAt($src, $closeProbe, $at, $limit);
+            if ($close < 0) {
+                return -1;
+            }
         }
-        $depth = $depth + depthChange($src, $lt, $openProbe, $closeProbe, $limit);
-        if ($depth == 0) {
-            return $lt;
+        def bang as int init indexOfByte($src, BANG_PROBE, $at, $close);
+        def stop as int init $close;
+        if ($bang >= 0) {
+            $stop = $bang;
         }
-        $at = $lt + 1;
+        def open as int init openTagAt($src, $openProbe, $at, $stop);
+        while ($open >= 0) {
+            $depth = $depth + depthChange($src, $open, $openProbe, $closeProbe, $limit);
+            $open = openTagAt($src, $openProbe, $open + 1, $stop);
+        }
+        if ($bang >= 0) {
+            $at = skipNonElement($src, $bang, $limit);
+        } else {
+            $depth = $depth - 1;
+            if ($depth == 0) {
+                return $close;
+            }
+            $at = $close + 1;
+        }
     }
     return -1;
 }
@@ -568,7 +595,13 @@ func byteText(src as bytes, from as int, limit as int) {
     if ($limit <= $from) {
         return "";
     }
-    return encoding.decode("utf-8", $src[$from..$limit]);
+    def out as string init "";
+    try {
+        $out = encoding.decode("utf-8", $src[$from..$limit]);
+    } catch (e) {
+        fail("the document is not valid UTF-8");
+    }
+    return $out;
 }
 
 /**
@@ -597,34 +630,75 @@ func nodeBytes(src as bytes, node as Node) {
  * @return {string} the text, trimmed, with entity references resolved
  */
 func nodeText(src as bytes, node as Node) {
-    def raw as string init byteText($src, $node.openEnd, $node.innerEnd);
-    if (strings.indexOf($raw, "<![CDATA[") >= 0) {
-        return strings.trim(cdataText($raw));
-    }
-    if (strings.indexOf($raw, "<") >= 0) {
-        return strings.trim(xmlUnescape(textOnly($raw)));
-    }
-    return strings.trim(xmlUnescape($raw));
+    return strings.trim(nodeRawText($src, $node));
 }
 
 /**
- * The content of every CDATA section in a run of character data.
+ * The text content of an element as it stands, spaces at its ends included.
+ *
+ * @param src {bytes} the whole document
+ * @param node {Node} the element to read
+ * @return {string} the text, with entity references resolved
+ */
+func nodeRawText(src as bytes, node as Node) {
+    return charText(byteText($src, $node.openEnd, $node.innerEnd));
+}
+
+/**
+ * Character data as text: markup and comments dropped, CDATA kept, entities
+ * resolved.
+ *
+ * @param raw {string} the content as written
+ * @return {string} the text
+ */
+func charText(raw as string) {
+    if (strings.contains($raw, "<!")) {
+        return cdataText($raw);
+    }
+    return xmlUnescape(textOnly($raw));
+}
+
+/**
+ * Character data that holds CDATA sections or comments.
  *
  * @param raw {string} the element's content as written
- * @return {string} the sections' contents, run together, verbatim
+ * @return {string} the sections verbatim and the text around them with its
+ *   entity references resolved, in document order, without the comments
  */
 func cdataText(raw as string) {
-    def out as string init "";
-    def parts as list of string init strings.split($raw, "<![CDATA[");
-    for (def i as int init 1; $i < len($parts); $i = $i + 1) {
-        def close as int init strings.indexOf($parts[$i], "]]>");
-        if ($close < 0) {
-            $out = $out + $parts[$i];
-        } else {
-            $out = $out + $parts[$i][..$close];
+    def parts as list of string init strings.split($raw, "<!");
+    def out as list of string init [xmlUnescape(textOnly($parts[0]))];
+    # What ends the section a part is in, "" outside one. A section may itself
+    # hold `<!`, so it can span parts.
+    def closer as string init "";
+    for (def i in 1..len($parts)) {
+        def body as string init $parts[$i];
+        if ($closer == "]]>") {
+            $out[] = "<!";
+        } elseif ($closer == "" and strings.startsWith($body, "[CDATA[")) {
+            $closer = "]]>";
+            $body = $body[7..];
+        } elseif ($closer == "" and strings.startsWith($body, "--")) {
+            $closer = "-->";
+            $body = $body[2..];
+        } elseif ($closer == "") {
+            $out[] = xmlUnescape(textOnly("<!" + $body));
+            continue;
+        }
+        def close as int init strings.indexOf($body, $closer);
+        def inside as string init $body;
+        if ($close >= 0) {
+            $inside = $body[..$close];
+        }
+        if ($closer == "]]>") {
+            $out[] = $inside;
+        }
+        if ($close >= 0) {
+            $closer = "";
+            $out[] = xmlUnescape(textOnly($body[$close + 3..]));
         }
     }
-    return $out;
+    return strings.join($out, "");
 }
 
 /**
@@ -637,20 +711,18 @@ func cdataText(raw as string) {
  * @return {string} the content with every `<...>` removed
  */
 func textOnly(raw as string) {
-    def out as string init "";
-    def depth as int init 0;
-    for (def ch in strings.chars($raw)) {
-        if ($ch == "<") {
-            $depth = $depth + 1;
-        } elseif ($ch == ">") {
-            if ($depth > 0) {
-                $depth = $depth - 1;
-            }
-        } elseif ($depth == 0) {
-            $out = $out + $ch;
+    if (not strings.contains($raw, "<")) {
+        return $raw;
+    }
+    def parts as list of string init strings.split($raw, "<");
+    def out as list of string init [$parts[0]];
+    for (def i in 1..len($parts)) {
+        def close as int init strings.indexOf($parts[$i], ">");
+        if ($close >= 0) {
+            $out[] = $parts[$i][$close + 1..];
         }
     }
-    return $out;
+    return strings.join($out, "");
 }
 
 /**
@@ -676,7 +748,8 @@ func nodeAttr(src as bytes, node as Node, name as string) {
             return "";
         }
         def after as int init skipSpaceBytes($src, $found + len($probe), $node.openEnd);
-        if (isAttrStart($src, $found) and isEquals($src, $after, $node.openEnd)) {
+        if (isAttrStart($src, $found) and isEquals($src, $after, $node.openEnd) and
+            not isQuotedAt($src, $node.start, $found)) {
             return attrValueAt($src, $after + 1, $node.openEnd);
         }
         $at = $found + 1;
@@ -700,6 +773,29 @@ func isAttrStart(src as bytes, at as int) {
     }
     def b as int init $src[$at - 1];
     return $b == 0x20 or $b == 0x09 or $b == 0x0a or $b == 0x0d or $b == 0x3a;
+}
+
+/**
+ * Whether an offset inside an open tag is part of a quoted value.
+ *
+ * A value may hold what looks like another attribute: a sheet named
+ * `x state='hidden'`, a formula with ` value=5` in a string.
+ *
+ * @param src {bytes} the whole document
+ * @param from {int} the offset of the tag's `<`
+ * @param at {int} the offset to test
+ * @return {bool} whether a quote opened before it is still open there
+ */
+func isQuotedAt(src as bytes, from as int, at as int) {
+    def quote as int init nextQuote($src, $from, $at);
+    while ($quote >= 0) {
+        def close as int init closingQuote($src, $quote, $at);
+        if ($close < 0) {
+            return true;
+        }
+        $quote = nextQuote($src, $close + 1, $at);
+    }
+    return false;
 }
 
 /**
@@ -865,7 +961,7 @@ func decodeLeaf(src as bytes, node as Node, namespaces as map of string to strin
     def text as string init nodeBytes($src, $node);
     def tree as xml.Value init xml.element("empty");
     try {
-        $tree = xml.decodeWith($text, xml.DecodeOptions{namespaces: $namespaces});
+        $tree = xml.decode($text, xml.DecodeOptions{namespaces: $namespaces});
     } catch (e) {
         # the decoder's nesting and node caps are reached caps
         if (isGeneric($e.kind)) {

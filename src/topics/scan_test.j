@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - white-box tests for the scan topic.
 #
@@ -286,7 +286,7 @@ func testSkipSpaceBytesAndIsSpaceByte() {
 func testTextOnlyAndCdataText() {
     testing.assertEqual(textOnly("a <b>c</b> d"), "a c d");
     testing.assertEqual(textOnly("plain"), "plain");
-    testing.assertEqual(cdataText("<![CDATA[one]]> and <![CDATA[two]]>"), "onetwo");
+    testing.assertEqual(cdataText("<![CDATA[one]]> and <![CDATA[two]]>"), "one and two");
     # an unterminated section keeps what is left of it
     testing.assertEqual(cdataText("<![CDATA[tail"), "tail");
 }
@@ -326,4 +326,55 @@ func testDecodeLeafPassesTheDecoderCapOn() {
     } catch (e) {
         testing.assertEqual($e.kind, "limit");
     }
+}
+
+func testAnAttributeInsideAQuotedValueIsNotOne() {
+    def src as bytes init buffer("<sheet name=\"x state='hidden'\" state='visible' " +
+        "note=\" r='B1'\"/>");
+    def node as Node init rootNode($src);
+    testing.assertEqual(nodeAttr($src, $node, "state"), "visible");
+    testing.assertEqual(nodeAttr($src, $node, "r"), "");
+    testing.assertTrue(isQuotedAt($src, 0, 15));
+    testing.assertFalse(isQuotedAt($src, 0, 5));
+}
+
+func testNodeRawTextKeepsTheTextAroundACdataSection() {
+    def src as bytes init buffer("<a> x &amp; <![CDATA[<y>]]> z</a>");
+    testing.assertEqual(nodeRawText($src, rootNode($src)), " x & <y> z");
+    testing.assertEqual(charText("a > b<br/>c"), "a > bc");
+}
+
+func readBrokenUtf8() {
+    def src as bytes init buffer("<a>QQ</a>");
+    $src[3] = 0xff;
+    nodeRawText($src, rootNode($src));
+}
+
+func testInvalidUtf8IsASheetsError() {
+    testing.assertThrows("readBrokenUtf8", ERROR_KIND);
+}
+
+func testATagInACommentOrACdataSectionClosesNothing() {
+    for (def body in [
+        "a<![CDATA[</t>]]>b",
+        "<!-- </t> <t> -->ab",
+        "a<!-- x > y <![CDATA[ </t> --><t>i</t>b",
+        "<![CDATA[<!-- </t>]]><t><t/></t><!--</t>-->z"
+    ]) {
+        def src as bytes init buffer("<t>" + $body + "</t><u/>");
+        def node as Node init nextChild($src, 0, len($src));
+        testing.assertEqual(byteText($src, $node.openEnd, $node.innerEnd), $body);
+        testing.assertTrue($node.closed);
+    }
+    # A section that never ends leaves the element open.
+    def cut as bytes init buffer("<t>a<!-- </t>");
+    testing.assertFalse(nextChild($cut, 0, len($cut)).closed);
+}
+
+func testACommentIsNotText() {
+    testing.assertEqual(
+        charText("a<!-- <b> x > y -->&lt;<![CDATA[<!-- & -->]]>c"),
+        "a<<!-- & -->c");
+    testing.assertEqual(charText("a<!-- <![CDATA[ -->b"), "ab");
+    testing.assertEqual(charText("a<!-- never closed"), "a");
 }

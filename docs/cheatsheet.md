@@ -434,6 +434,7 @@ See [Evaluating formulas](guide/evaluation.md).
 | `ERR_NUM` | `#NUM!` | A number outside the operation's domain, or a range over `MAX_RANGE_CELLS` |
 | `ERR_NA` | `#N/A` | A lookup found nothing |
 | `ERR_CIRCULAR` | `#REF!` | A formula depends on itself |
+| `MAX_SHARED_TEXT` | 67108864 | Characters one sheet's shared formulas may expand to on read |
 | `MAX_FORMULA_DEPTH` | 64 | Bracket nesting and prefix-operator runs |
 | `MAX_FORMULA_TOKENS` | 512 | Tokens in one formula; parsing is quadratic in it |
 | `MAX_RESOLVED_CELLS` | 500000 | Cells one evaluation may resolve |

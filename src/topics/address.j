@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - A1 addressing: column letters, cell references, ranges.
 # Spliced into sheets.j via include - not a standalone module.
@@ -148,6 +148,11 @@ export func columnIndex(name as string) as int {
     if ($name == "") {
         fail("a column name cannot be empty");
     }
+    # Checked before upper-casing, which turns the long s and the dotless i
+    # into ASCII letters.
+    if (not regex.matches("^[A-Za-z]+$", $name)) {
+        fail("a column name holds letters only, got " + quoted($name));
+    }
     # Bounded before the arithmetic, not after. No column name is longer than
     # three letters (`XFD` is the last), and accumulating 20 of them overflows
     # `int64` - which Jennifer raises as `kind: "runtime"`, escaping this
@@ -257,6 +262,11 @@ export func parseRef(text as string) as Ref {
     def row as int init convert.toInt($digits) - 1;
     if ($row < 0) {
         fail("cell reference " + quoted($text) + " has row 0; rows are one-based");
+    }
+    # The walk drops the dollars and folds case, so the shape is checked too:
+    # `A1$` and `$$A1` are not references.
+    if (not regex.matches("^[$]?[A-Za-z]+[$]?[0-9]+$", $text)) {
+        fail("cell reference " + quoted($text) + " is malformed");
     }
     return ref($row, columnIndex($letters));
 }
@@ -428,11 +438,16 @@ export func sheetRef(sheetName as string, cell as string) as string {
     return $sheetName + "!" + $cell;
 }
 
+/** A sheet name that starts with a digit or reads as an A1 or R1C1 reference. */
+def const CELL_LIKE_RE as string init
+    '^([0-9].*|[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*([Cc][0-9]*)?|[Cc][0-9]*)$';
+
 /**
  * Whether a sheet name has to be quoted inside a reference.
  *
- * A name that is all letters, digits and underscores and does not start with
- * a digit is written bare; anything else is quoted.
+ * A name that is all letters, digits and underscores, does not start with a
+ * digit and does not read as a cell reference (`Q1`, `R1C1`) is written bare;
+ * anything else is quoted.
  *
  * @param sheetName {string} the sheet name
  * @return {bool} whether it needs quoting
@@ -447,5 +462,5 @@ func needsSheetQuotes(sheetName as string) {
             return true;
         }
     }
-    return strings.indexOf("0123456789", $sheetName[..1]) >= 0;
+    return regex.matches(CELL_LIKE_RE, $sheetName);
 }

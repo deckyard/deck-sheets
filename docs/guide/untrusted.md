@@ -26,16 +26,22 @@ outside the working directory.
 inflates every member before returning, so the deck first sums the sizes the
 central directory declares, so a small file declaring gigabytes is refused
 before anything is inflated. Limits: `MAX_INFLATED` (256 MiB) in total and
-`MAX_ENTRIES` (4096) members.
+`MAX_ENTRIES` (4096) members. `archive.unpack` refuses a member that is not
+the size its directory entry says.
 
-**Run-length amplification is capped.** An ODS run carrying a value is
+**Run-length amplification is capped.** An ODS run carrying a value or a style is
 expanded up to `MAX_REPEAT` (4096) per axis. The two axes multiply: one cell
 element with `table:number-rows-repeated="1048576"` and
 `table:number-columns-repeated="16384"` asks for 16.7 million cells, enough
 for a file of a few hundred bytes to exhaust memory. Each
 element is clamped to `MAX_BLOCK_CELLS` (65536) cells, and a whole sheet past
-`MAX_SHEET_CELLS` (1 000 000) is refused with an error pointing at the
-streaming reader.
+`MAX_SHEET_CELLS` (1 000 000), styled blanks included, is refused with an error
+pointing at the streaming reader.
+
+**Shared formulas are capped.** A cell that uses another cell's formula takes a
+few bytes in an XLSX or Gnumeric™ file and a whole expression in memory. A sheet
+whose shared formulas expand past `MAX_SHARED_TEXT` (67 108 864 characters) is
+refused, as is one whose `<cols>` cover more columns than the grid has.
 
 **Off-grid addresses are dropped.** A worksheet claiming `r="999999999999"`
 would otherwise set the sheet's extent to that, and any caller walking the
@@ -54,7 +60,7 @@ error only when continuing would mean inventing data.
 
 Every refusal has `kind: "sheets"`, except a reached cap (`MAX_NESTING`,
 `MAX_SHEET_CELLS`, a ZIP container's member count or declared content size,
-`MAX_EXPORT_ROWS`, the formula caps, a Gnumeric™ gzip member that expands past
+`MAX_EXPORT_ROWS`, `MAX_SHARED_TEXT`, the formula caps, a Gnumeric gzip member that expands past
 `compress`'s 256 MiB output cap, a row past the XML decoder's nesting or node
 cap), which has `kind: "limit"`. Tests cover this, including a 20-letter
 column name and a 40-digit row number, which would overflow `int64` during
@@ -62,9 +68,11 @@ parsing and are length-checked first.
 
 ## Not handled
 
-**Decompression is bounded by the declared sizes, not by measurement.** A file
-that lies in its central directory is still inflated, and decoded text costs
-several times its encoded size in memory. The check stops the obvious bomb, not a determined one.
+**Memory is a multiple of the file's content.** Decoded text and the model cost
+several times the inflated size, and a container may inflate to 256 MiB.
+
+**The cell cap is per sheet.** `MAX_SHEET_CELLS` applies to each sheet on its own;
+nothing limits the cells of all sheets together.
 
 **There is no overall time or memory budget.** A large legitimate file and a
 large hostile one look the same.

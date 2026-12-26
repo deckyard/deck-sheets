@@ -108,8 +108,15 @@ Out of scope:
   cell's place in its row depends on repeat runs, which patching would have
   to split.
 - **ODS repeat runs are clamped, not refused.** Empty runs only advance the
-  position; value runs expand up to a per-axis bound, and one element's
-  product of both axes is clamped, because real files use huge empty runs.
+  position; value and style runs expand up to a per-axis bound, and one
+  element's product of both axes is clamped, because real files use huge empty
+  runs. A column's default style on the rows below the last one with a cell or
+  a style of its own is padding and is not kept, or the sheet would reach the
+  end of the grid.
+- **A shared formula is written out per cell.** XLSX (`si`) and Gnumeric
+  (`ExprID`) store one expression for many cells. The model has no group, so
+  each cell gets the expression with its relative references moved. The row
+  cursor sees one row at a time and gives `""` as such a cell's source.
 
 ## Errors
 
@@ -137,19 +144,21 @@ The Reading untrusted files guide documents each case; in short:
   references itself.
 - ZIP path traversal is refused by `archive.unpack`; an archive that
   declares more than 256 MiB in total or more than 4096 members is refused
-  before anything is inflated.
+  before anything is inflated, and one that lies about a size is not a valid
+  container.
 - ODS run-length amplification is clamped per element, and a sheet past
   one million cells is refused with a pointer to the streaming reader.
 - Off-grid addresses (past `MAX_ROW` or `MAX_COLUMN`) are dropped.
 - Formulas are bounded in tokens, depth, text growth (`MAX_TEXT_GROWTH`),
-  range size and resolved cells; number formatting is bounded by
+  range size and resolved cells, and shared formulas in the text they expand
+  to (`MAX_SHARED_TEXT`); number formatting is bounded by
   `MAX_FORMATTED` and the code length; exports by `MAX_EXPORT_ROWS`.
 - `writeCsvSafe` neutralises cells that a spreadsheet application would
   run as a formula.
 
 ## Testing and validation
 
-- One overlay per topic, about 600 tests, all run through
+- One overlay per topic, about 700 tests, all run through
   `src/sheets_test.j`. Fixtures are built in memory: ODS content through a
   document helper, XLSX containers member by member (deliberately not with
   the deck's own writer), so the readers are not tested only against the
@@ -167,15 +176,21 @@ through LibreOffice and Gnumeric.
 
 ## Known limitations and open questions
 
-- Decompression is bounded by the sizes the central directory declares; a
-  directory that lies about them is still inflated (up to `archive`'s own
-  cap).
+- `time.Time` ends on 2262-04-11, so a later date in a file reads as its
+  serial number.
+- The cell cap (`MAX_SHEET_CELLS`) is per sheet; a workbook has no total, so
+  many sheets under the cap can still fill the memory.
+- PDF export uses the standard fonts, so a character outside WinAnsi is
+  refused. Showing it would need an embedded font.
+- A formula's cached result is text. The text `TRUE` is written to XLSX as a
+  boolean and the text `12` as a number.
 - ODF cannot express a month's initial (`mmmmm` comes back as `mmm`) or
   `_x` / `*x` padding, so those formats change through ODS.
 
 ## Dependencies on the interpreter
 
-- Floor `>=0.29.0`: `archive.Entry.stored` for the ODS `mimetype` member.
+- Floor `>=0.31.0`: the optional options argument of `csv.parse`,
+  `csv.format` and `xml.decode`.
 - The UTF-8 codecs of `encoding.encode` / `decode` and `strings.replicate`.
 - `binary`'s integer readers for the ZIP structures.
 - The bundled `csv` and `pdf` modules, and the `archive` and `compress`

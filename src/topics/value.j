@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - what a cell holds, and the date serial codec.
 # Spliced into sheets.j via include - not a standalone module.
@@ -315,9 +315,9 @@ export func asNumber(v as Value) as float {
         when Empty { return 0.0; }
         when Number(n) { return $n.amount; }
         when Bool(b) { return boolNumber($b.flag); }
-        when Stamp(s) { return toSerial($s.at, false); }
+        when Stamp(s) { return stampSerial($s.at, $s.dateOnly, false); }
         when Text(t) { return textNumber($t.body); }
-        when Formula(f) { return textNumber($f.cached); }
+        when Formula(f) { return cachedNumber($f.cached); }
         when Err(e) { return failNumber($e.code); }
     }
 }
@@ -411,6 +411,49 @@ func textBool(body as string) {
 }
 
 /**
+ * The numeric reading of a formula's cached result.
+ *
+ * @param cached {string} the result, as text
+ * @return {float} the number; 1 or 0 for a boolean
+ * @throws {Error} kind "sheets" when the result is neither
+ */
+func cachedNumber(cached as string) {
+    if (isBooleanResult($cached)) {
+        return boolNumber($cached == "TRUE");
+    }
+    return textNumber($cached);
+}
+
+/**
+ * Whether a formula's cached result is a boolean.
+ *
+ * `cached` is text, so the text `TRUE` a formula built counts as one too.
+ *
+ * @param cached {string} the result, as text
+ * @return {bool} whether it is `TRUE` or `FALSE`
+ */
+func isBooleanResult(cached as string) {
+    return $cached == "TRUE" or $cached == "FALSE";
+}
+
+/**
+ * The date reading of a formula's cached result.
+ *
+ * @param cached {string} the result, as text: a 1900 serial or an ISO 8601 date
+ * @return {time.Time} the instant
+ * @throws {Error} kind "sheets" when it is neither
+ */
+func cachedTime(cached as string) {
+    def serial as float init 0.0;
+    try {
+        $serial = convert.toFloat(strings.trim($cached));
+    } catch (e) {
+        return parseIsoDate($cached);
+    }
+    return fromSerial($serial, false);
+}
+
+/**
  * Refuse to give a value a boolean reading.
  *
  * @param v {Value} the cell value
@@ -426,7 +469,8 @@ func failBool(v as Value) {
  * A cell's value as an instant.
  *
  * A number is read as a date serial in the 1900 system, which is what an
- * XLSX date cell is before its style is consulted.
+ * XLSX date cell is before its style is consulted. So is a formula's cached
+ * result when it is a number: XLSX caches a date as its serial.
  *
  * @param v {Value} the cell value
  * @return {time.Time} the instant
@@ -439,7 +483,7 @@ export func asTime(v as Value) as time.Time {
         when Stamp(s) { return $s.at; }
         when Number(n) { return fromSerial($n.amount, false); }
         when Text(t) { return parseIsoDate($t.body); }
-        when Formula(f) { return parseIsoDate($f.cached); }
+        when Formula(f) { return cachedTime($f.cached); }
         else { return failTime($v); }
     }
 }
@@ -478,8 +522,7 @@ export func parseIsoDate(body as string) as time.Time {
     def candidate as string init $trimmed;
     if (len($candidate) == 10) {
         $candidate = $candidate + "T00:00:00Z";
-    } elseif (not strings.endsWith($candidate, "Z") and
-        strings.indexOf($candidate, "+") < 0) {
+    } elseif (not regex.matches('(Z|[+-][0-9]{2}:[0-9]{2})$', $candidate)) {
         $candidate = $candidate + "Z";
     }
     def out as time.Time init time.fromIso(EPOCH1900);
@@ -515,7 +558,9 @@ func dateOrigin(date1904 as bool, early as bool) {
  * The date serial for an instant.
  *
  * The fractional part is the time of day, so noon is `.5`. Sub-second
- * precision is not representable in a serial and is dropped.
+ * precision is not representable in a serial and is dropped. A serial has no
+ * zone, so it is the date and time the instant shows in its own offset, as
+ * `asString` and the ODS writer give it.
  *
  * @param at {time.Time} the instant
  * @param date1904 {bool} whether the workbook uses the 1904 system
@@ -527,12 +572,14 @@ func dateOrigin(date1904 as bool, early as bool) {
 export func toSerial(at as time.Time, date1904 as bool) as float {
     # Try the late origin first, then redo the arithmetic from the early one
     # when the result lands below the phantom day.
-    def seconds as int init time.seconds(time.sub($at, dateOrigin($date1904, false)));
+    # Unix seconds rather than `time.sub`, whose duration ends after 292 years.
+    def wall as int init time.unix($at) + $at.offset;
+    def seconds as int init $wall - time.unix(dateOrigin($date1904, false));
     def serial as float init convert.toFloat($seconds) / convert.toFloat(DAY_SECONDS);
     # From the late origin 1900-02-28 lands on exactly PHANTOM_SERIAL, so the
     # test is inclusive: every date before 1900-03-01 counts from the early one.
     if (not $date1904 and $serial <= PHANTOM_SERIAL) {
-        $seconds = time.seconds(time.sub($at, dateOrigin($date1904, true)));
+        $seconds = $wall - time.unix(dateOrigin($date1904, true));
         $serial = convert.toFloat($seconds) / convert.toFloat(DAY_SECONDS);
     }
     if ($serial < 0.0) {
@@ -543,12 +590,33 @@ export func toSerial(at as time.Time, date1904 as bool) as float {
 }
 
 /**
+ * The serial a `Stamp` is written as: whole days when it is a date.
+ *
+ * @param at {time.Time} the instant
+ * @param dateOnly {bool} whether the time of day is left out
+ * @param date1904 {bool} whether the workbook uses the 1904 system
+ * @return {float} the serial
+ * @throws {Error} kind "sheets" when the instant is before the origin
+ */
+func stampSerial(at as time.Time, dateOnly as bool, date1904 as bool) {
+    def serial as float init toSerial($at, $date1904);
+    if ($dateOnly) {
+        return convert.toFloat(math.floor($serial));
+    }
+    return $serial;
+}
+
+/** The last Unix second a `time.Time` holds, on 2262-04-11. */
+def const MAX_UNIX as int init 9223372036;
+
+/**
  * The instant a date serial names.
  *
  * @param serial {float} the serial, whole days with a fractional time of day
  * @param date1904 {bool} whether the workbook uses the 1904 system
  * @return {time.Time} the instant
- * @throws {Error} kind "sheets" when the serial is negative
+ * @throws {Error} kind "sheets" when the serial is negative, or past the year
+ *   2262, where `time.Time` ends
  * @example
  *   fromSerial(46297.0, false);   # 2026-10-02
  */
@@ -563,6 +631,11 @@ export func fromSerial(serial as float, date1904 as bool) as time.Time {
         $effective = PHANTOM_SERIAL - 1.0;
         $early = true;
     }
-    def seconds as int init math.round($effective * convert.toFloat(DAY_SECONDS));
-    return time.add(dateOrigin($date1904, $early), time.fromSeconds($seconds));
+    def origin as int init time.unix(dateOrigin($date1904, $early));
+    def seconds as float init $effective * convert.toFloat(DAY_SECONDS);
+    if ($seconds > convert.toFloat(MAX_UNIX - $origin)) {
+        fail("date serial " + convert.toString($serial) + " is past the year 2262, " +
+            "the last a time.Time holds");
+    }
+    return time.fromUnix($origin + math.round($seconds));
 }

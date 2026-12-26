@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for value.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -247,4 +247,48 @@ func failOnGarbageIsoDate() {
 func testParseIsoDateRefusesWhatIsNotADate() {
     testing.assertThrows("failOnEmptyIsoDate", ERROR_KIND);
     testing.assertThrows("failOnGarbageIsoDate", ERROR_KIND);
+}
+
+func testParseIsoDateReadsANegativeOffset() {
+    testing.assertEqual(
+        time.unix(parseIsoDate("2026-10-02T14:30:00-05:00")),
+        time.unix(time.fromIso("2026-10-02T19:30:00Z")));
+}
+
+func testASerialIsTheDateInItsOwnOffset() {
+    def at as time.Time init time.fromIso("2026-10-02T23:30:00-05:00");
+    testing.assertEqual(toSerial($at, false), 46297.0 + 23.5 / 24.0);
+    testing.assertEqual(stampSerial($at, true, false), 46297.0);
+    testing.assertEqual(asNumber(date($at)), 46297.0);
+}
+
+func testASerialReachesPastTheDurationRange() {
+    # 2262 is more than 292 years after 1904, further than a Duration spans.
+    def at as time.Time init time.fromIso("2261-01-01T00:00:00Z");
+    testing.assertEqual(fromSerial(toSerial($at, true), true), $at);
+}
+
+func failOnASerialPastTheClock() {
+    fromSerial(2958465.0, false);
+}
+
+func testASerialPastTheClockIsASheetsError() {
+    testing.assertThrows("failOnASerialPastTheClock", ERROR_KIND);
+}
+
+func failOnATextResultAsADate() {
+    asTime(formula("A1", "north"));
+}
+
+func testAFormulasSerialResultIsADate() {
+    def day as time.Time init time.fromIso("2026-10-02T00:00:00Z");
+    testing.assertEqual(asTime(formula("TODAY()", "46297")), $day);
+    testing.assertEqual(asTime(formula("TODAY()", "2026-10-02")), $day);
+    testing.assertEqual(asTime(formula("NOW()", "46297.5")), time.fromIso("2026-10-02T12:00:00Z"));
+    testing.assertThrows("failOnATextResultAsADate", ERROR_KIND);
+}
+
+func testAFormulasBooleanResultIsANumber() {
+    testing.assertEqual(asNumber(formula("A1>1", "TRUE")), 1.0);
+    testing.assertEqual(asNumber(formula("A1>1", "FALSE")), 0.0);
 }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the ZIP container ODS and XLSX are packaged in.
 # Spliced into sheets.j via include - not a standalone module.
@@ -33,15 +33,11 @@ def const SIG_END as int init 0x06054b50;
 /**
  * The most a container may inflate to: 256 MiB.
  *
- * `archive.unpack` cannot be bounded: it inflates every member and hands back
- * the result, so by the time this deck sees the bytes the memory is already
- * spent. A 61 KB file of compressible padding measured 495 MB of resident
- * memory, and zip does far better than that ratio on XML.
- *
- * So the declared sizes in the central directory are summed first and the
- * container refused before a byte is inflated. The directory is only a claim,
- * but a claim that is honest about being enormous is what should be refused,
- * and a dishonest one is still caught by the CRC afterwards.
+ * The declared sizes in the central directory are summed first and the
+ * container refused before a byte is inflated: `archive.unpack` stops at its
+ * own cap, but only after spending the memory. A 61 KB file of compressible
+ * padding measured 495 MB of resident memory. The directory is only a claim,
+ * and `archive.unpack` refuses a member that does not match it.
  */
 def const MAX_INFLATED as int init 268435456;
 
@@ -233,7 +229,8 @@ func readLe32(raw as bytes, at as int) {
  * @param parts {map of string to bytes} the members
  * @param name {string} the member path
  * @return {string} the member decoded as UTF-8
- * @throws {Error} kind "sheets" when the member is not in the archive
+ * @throws {Error} kind "sheets" when the member is not in the archive or not
+ *   valid UTF-8
  * @example
  *   def xmlText as string init partText($parts, "content.xml");
  */
@@ -242,7 +239,7 @@ func partText(parts as map of string to bytes, name as string) {
         fail("the container has no " + quoted($name) + " (it holds " +
             partNameList($parts) + ")");
     }
-    return encoding.decode("utf-8", $parts[$name]);
+    return byteText($parts[$name], 0, len($parts[$name]));
 }
 
 /**

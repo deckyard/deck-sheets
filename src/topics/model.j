@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the format-independent workbook model.
 # Spliced into sheets.j via include - not a standalone module.
@@ -160,8 +160,8 @@ export func newSheet(name as string) as Sheet {
  * Refuse a sheet name no spreadsheet application would accept.
  *
  * The intersection of what both formats allow: non-empty, at most 31
- * characters, none of `[ ] * ? : / \`, and no quote at either end. Refusing
- * here means the deck never writes a file an application refuses to open.
+ * characters, none of `[ ] * ? : / \`, and no quote at either end. A name read
+ * from a file is kept as it is.
  *
  * @param name {string} the proposed sheet name
  * @throws {Error} kind "sheets" when the name cannot be used

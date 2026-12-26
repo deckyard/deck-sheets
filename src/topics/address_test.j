@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for address.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -263,4 +263,35 @@ func testAnOverlongReferenceStaysInTheDecksErrorContract() {
 func testTheLongestLegalReferenceStillParses() {
     testing.assertEqual(cellRef(parseRef("XFD1048576")), "XFD1048576");
     testing.assertEqual(columnIndex("XFD"), MAX_COLUMN);
+}
+
+func isBadRef(source as string) {
+    try {
+        parseRef($source);
+    } catch (e) {
+        return $e.kind == ERROR_KIND;
+    }
+    return false;
+}
+
+func testAMisplacedDollarOrAForeignLetterIsRefused() {
+    for (def source in ["A1$", "A$$1", "$$A1", "\u017F1", "\u01311"]) {
+        testing.assertTrue(isBadRef($source));
+    }
+    testing.assertFalse(isBadRef("$A$1"));
+}
+
+func failOnALongSColumn() {
+    columnIndex("\u017F");
+}
+
+func testAColumnNameIsAsciiOnly() {
+    testing.assertThrows("failOnALongSColumn", ERROR_KIND);
+}
+
+func testASheetNamedLikeACellIsQuoted() {
+    for (def name in ["Q1", "FY24", "R1C1", "2026"]) {
+        testing.assertTrue(needsSheetQuotes($name));
+    }
+    testing.assertFalse(needsSheetQuotes("Sales"));
 }

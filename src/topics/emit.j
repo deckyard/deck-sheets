@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the XML text the writers assemble documents from.
 # Spliced into sheets.j via include - not a standalone module.
@@ -88,7 +88,7 @@ func tagClose(tag as string) {
  *   tagText("text:p", "Widget & Co");   # "<text:p>Widget &amp; Co</text:p>"
  */
 func tagText(tag as string, body as string) {
-    return "<" + $tag + ">" + xmlEscape($body) + tagClose($tag);
+    return "<" + $tag + ">" + textEscape($body) + tagClose($tag);
 }
 
 /**
@@ -102,8 +102,45 @@ func tagText(tag as string, body as string) {
  *   tagTextWith("t", {"xml:space": "preserve"}, " padded ");
  */
 func tagTextWith(tag as string, attrs as map of string to string, body as string) {
-    return "<" + $tag + attributeText($attrs) + ">" + xmlEscape($body) +
+    return "<" + $tag + attributeText($attrs) + ">" + textEscape($body) +
         tagClose($tag);
+}
+
+/**
+ * Escape character data, a carriage return included.
+ *
+ * A parser reads a literal CR as a line feed, so one that belongs to the text
+ * is written as a reference.
+ *
+ * @param body {string} the character data
+ * @return {string} the escaped text
+ */
+func textEscape(body as string) {
+    def out as string init xmlEscape($body);
+    if (strings.contains($out, "\r")) {
+        return strings.replace($out, "\r", "&#13;");
+    }
+    return $out;
+}
+
+/**
+ * Escape an attribute value, its line breaks and tabs included.
+ *
+ * A parser reads a literal tab or line break in an attribute as a space, so
+ * they are written as references.
+ *
+ * @param body {string} the value
+ * @return {string} the escaped value
+ */
+func attributeEscape(body as string) {
+    def out as string init textEscape($body);
+    if (strings.contains($out, "\n")) {
+        $out = strings.replace($out, "\n", "&#10;");
+    }
+    if (strings.contains($out, "\t")) {
+        $out = strings.replace($out, "\t", "&#9;");
+    }
+    return $out;
 }
 
 /**
@@ -118,7 +155,7 @@ func attributeText(attrs as map of string to string) {
     }
     def out as list of string init [];
     for (def name in $attrs) {
-        $out[] = " " + $name + "=\"" + xmlEscape($attrs[$name]) + "\"";
+        $out[] = " " + $name + "=\"" + attributeEscape($attrs[$name]) + "\"";
     }
     return strings.join($out, "");
 }
@@ -130,9 +167,12 @@ func attributeText(attrs as map of string to string) {
  *
  * @param parts {list of string} the pieces, in order
  * @return {bytes} the document
+ * @throws {Error} kind "sheets" when a piece holds a character XML cannot carry
  * @example
  *   return partsBytes($parts);
  */
 func partsBytes(parts as list of string) {
-    return encoding.encode("utf-8", strings.join($parts, ""));
+    def text as string init strings.join($parts, "");
+    checkXmlText($text);
+    return encoding.encode("utf-8", $text);
 }

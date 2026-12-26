@@ -44,4 +44,5 @@ shows an invented date.
 descriptors** (general-purpose bit 3, sizes after the payload), which Excel™
 emits. Tested. Before it inflates anything, the deck sums the sizes the
 central directory declares and refuses a container past `MAX_INFLATED` or
-`MAX_ENTRIES`.
+`MAX_ENTRIES`. `archive.unpack` refuses a member whose size is not
+the declared one.
