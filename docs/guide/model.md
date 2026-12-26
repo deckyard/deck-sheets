@@ -74,7 +74,7 @@ Up to 0.8.0 the fields were `cells as map of string to Value` and
 `cellStyles as map of string to int`, both keyed by A1. Code that reached
 into them changes as follows:
 
-| 0.8.0 | Now |
+| 0.8.0 | 0.9.0 |
 | --- | --- |
 | `$s.cells["B7"]` | `sheet.cell($s, "B7")` |
 | `len($s.cells)` | `sheet.cellCount($s)` |

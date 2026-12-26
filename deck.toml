@@ -1,6 +1,6 @@
 [package]
 name = "@deckyard/sheets"
-version = "0.8.0"
+version = "0.9.0"
 description = "Read, edit and write spreadsheet formats - ODS, XLSX and Gnumeric - over one cell model, with a CSV bridge"
 license = "LGPL-3.0-only"
 authors = ["mplx <mplx@jennifer-lang.dev>"]
@@ -20,4 +20,4 @@ manual = "https://deckyard.github.io/deck-sheets/"
 # deck. Every .j file repeats it in its "# pragma-jennifer-version:" line, and
 # tools/check-headers.sh keeps the two copies honest.
 [engines]
-jennifer = ">=0.29.0"
+jennifer = ">=0.31.0"

@@ -23,7 +23,7 @@ sheet.save($wb, "sales.ods");
 
 A conversion is a read and a write; nothing in between knows which format the
 workbook came from. Install with `jvc add @deckyard/sheets`; it needs Jennifer
-0.29.0 or newer and no capabilities beyond `fs` for `open` and `save`.
+0.31.0 or newer and no capabilities beyond `fs` for `open` and `save`.
 
 ## What it covers
 
@@ -58,6 +58,9 @@ workbook came from. Install with `jvc add @deckyard/sheets`; it needs Jennifer
   round-trips as text but is not resolved.
 - **Some number formats through ODS.** ODF cannot express a month's initial
   (`mmmmm` comes back as `mmm`) or `_x` / `*x` padding (dropped).
+- **PDF text outside WinAnsi.** The standard PDF fonts cover Western European
+  text; export throws for any other character.
+- **A cell limit per workbook.** The limit of a million cells is per sheet.
 - Charts, images, pivot tables, macros, and `.xls` (the old binary format).
 
 ## Trademarks
