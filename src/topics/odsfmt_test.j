@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for odsfmt.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -295,4 +295,49 @@ func testOdfSurvivesAMalformedStyle() {
         "</office:spreadsheet></office:body></office:document-content>";
     def s as Sheet init sheetByName(readOdsContent(encoding.encode("utf-8", $document)), "S");
     testing.assertEqual(asString(cell($s, "A1")), "1");
+}
+
+/**
+ * The format code a number style element reads as.
+ *
+ * @param markup {string} the `<n:...-style>` element
+ * @return {string} the code
+ */
+func odfCodeOf(markup as string) {
+    def src as bytes init encoding.encode("utf-8", $markup);
+    return odfFormatCode($src, rootNode($src), {});
+}
+
+func testAnOdfDigitCountIsBounded() {
+    for (def name in ["decimal-places", "min-integer-digits"]) {
+        def code as string init odfCodeOf("<n:number-style><n:number n:" + $name +
+            '="4000000000"/></n:number-style>');
+        testing.assertTrue(len($code) <= 2 * MAX_FORMAT_CODE);
+    }
+}
+
+func testAnOdfLiteralBesideDigitsStaysALiteral() {
+    def cases as map of string to string init {
+        "a&quot;d": '5000a"d',
+        ",-": "5000,-",
+        " %": "5000 %",
+        "/x": "5000/x",
+        "&quot;": '5000"'
+    };
+    for (def written in $cases) {
+        def code as string init odfCodeOf('<n:number-style><n:number n:min-integer-digits="1"/>' +
+            "<n:text>" + $written + "</n:text></n:number-style>");
+        testing.assertEqual(applyFormat(number(5000.0), $code), $cases[$written]);
+    }
+    testing.assertEqual(
+        odfCodeOf('<n:percentage-style><n:number n:min-integer-digits="1"/>' +
+            "<n:text>%</n:text></n:percentage-style>"),
+        "0%");
+    testing.assertEqual(
+        odfCodeOf('<n:date-style><n:day/><n:text>/</n:text><n:month/></n:date-style>'),
+        "d/m");
+}
+
+func testAnOdfGroupedPatternKeepsItsGrouping() {
+    assertOdfRoundTrip("0,000");
 }

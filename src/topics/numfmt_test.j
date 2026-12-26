@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for numfmt.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -454,4 +454,36 @@ func testDisplayInALocale() {
     # And the plain forms are unchanged.
     testing.assertEqual(displayAt($s, "A1"), "1,234.50");
     testing.assertEqual(displayRows($s), [["1,234.50"], ["7.5%"]]);
+}
+
+func testASundayNameComesFromTheLocale() {
+    # 2026-10-04 is a Sunday.
+    def at as Value init date(time.fromIso("2026-10-04T00:00:00Z"));
+    testing.assertEqual(applyFormatIn($at, "dddd", germanLocale()), "Sonntag");
+}
+
+func testMinutesAfterATwoDigitElapsedHour() {
+    assertFormat(1.53125, "[hh]:mm", "36:45");
+}
+
+func testGroupingPadsToTheRequiredDigits() {
+    assertFormat(5.0, "0,000", "0,005");
+    assertFormat(150.5, "0,000", "0,151");
+    assertFormat(1234567.0, "0,000", "1,234,567");
+    assertFormat(5.0, "#,##0", "5");
+    def shape as NumShape init scanNumShape("#,#00.0");
+    testing.assertEqual(requiredDigits(layOutNumber("#,#00.0", $shape, defaultLocale())), 2);
+}
+
+func testAConditionAfterAColourSelectsTheSection() {
+    def code as string init "[Red][<=100]0.0;[Blue][>100]0";
+    assertFormat(150.0, $code, "150");
+    assertFormat(99.0, $code, "99.0");
+}
+
+func testTheFirstConditionedSectionKeepsTheSign() {
+    assertFormat(-5.0, "[<100]0.00;0", "-5.00");
+    assertFormat(-5.0, "[<0]0.00;0", "5.00");
+    assertFormat(-5.0, "0.00;(0.00)", "(5.00)");
+    assertFormat(5.0, "[>10]0;[<0]0", "###");
 }

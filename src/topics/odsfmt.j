@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - number format codes as ODF's tree of components, and back.
 #
@@ -891,10 +891,23 @@ def const MAX_FORMAT_SECTIONS as int init 8;
  * @return {string} the section
  */
 func odfSectionCode(src as bytes, styleNode as Node) {
+    # Next to digits a comma scales, a percent sign multiplies, and a point or
+    # a slash belongs to the number, so there those are quoted.
+    def bare as string init ODF_BARE_LITERALS;
+    match (localName($styleNode.name)) {
+        when "date-style", "time-style" { $bare = $bare + ".,/%"; }
+        when "percentage-style" { $bare = $bare + "%"; }
+        else {
+        }
+    }
     def parts as list of string init [];
     def child as Node init nextChild($src, $styleNode.openEnd, $styleNode.innerEnd);
     while (isNode($child)) {
-        $parts[] = odfComponentCode($src, $child);
+        if (localName($child.name) == "text") {
+            $parts[] = odfQuotedLiteral(odfLiteralText($src, $child), $bare);
+        } else {
+            $parts[] = odfComponentCode($src, $child);
+        }
         $child = nextChild($src, $child.end, $styleNode.innerEnd);
     }
     return strings.join($parts, "");
@@ -909,7 +922,6 @@ func odfSectionCode(src as bytes, styleNode as Node) {
  */
 func odfComponentCode(src as bytes, node as Node) {
     match (localName($node.name)) {
-        when "text" { return odfQuotedLiteral(odfLiteralText($src, $node)); }
         when "text-content" { return "@"; }
         when "number" { return odfNumberCodeOf($src, $node); }
         when "scientific-number" { return odfScientificCodeOf($src, $node); }
@@ -939,23 +951,30 @@ func odfComponentCode(src as bytes, node as Node) {
  * @return {string} the text exactly as written, entities resolved
  */
 func odfLiteralText(src as bytes, node as Node) {
-    return xmlUnescape(byteText($src, $node.openEnd, $node.innerEnd));
+    return nodeRawText($src, $node);
 }
 
 /**
  * A literal run, quoted when a format code would otherwise read it as a token.
  *
  * @param body {string} the literal text
+ * @param bare {string} the characters the style's code reads as themselves
  * @return {string} the fragment
  */
-func odfQuotedLiteral(body as string) {
-    if ($body == "") {
-        return "";
-    }
-    if (odfLiteralIsSafe($body)) {
+func odfQuotedLiteral(body as string, bare as string) {
+    if ($body == "" or odfLiteralIsSafe($body, $bare)) {
         return $body;
     }
-    return "\"" + $body + "\"";
+    # A quote cannot stand inside a quoted run; it is escaped between two.
+    def parts as list of string init [];
+    for (def run in strings.split($body, "\"")) {
+        if ($run == "") {
+            $parts[] = "";
+        } else {
+            $parts[] = "\"" + $run + "\"";
+        }
+    }
+    return strings.join($parts, "\\\"");
 }
 
 /**
@@ -965,21 +984,20 @@ func odfQuotedLiteral(body as string) {
  * an unquoted `d` would become the day of the month.
  *
  * @param body {string} the literal text
+ * @param bare {string} the characters that need no quotes
  * @return {bool} whether it is safe bare
  */
-func odfLiteralIsSafe(body as string) {
+func odfLiteralIsSafe(body as string, bare as string) {
     for (def ch in strings.chars($body)) {
-        if (strings.indexOf(ODF_BARE_LITERALS, $ch) < 0) {
+        if (strings.indexOf($bare, $ch) < 0) {
             return false;
         }
     }
     return true;
 }
 
-/**
- * The characters a format code reads as themselves.
- */
-def const ODF_BARE_LITERALS as string init " $-+/():.,%";
+/** The characters every format code reads as themselves. */
+def const ODF_BARE_LITERALS as string init " $-+():";
 
 /**
  * A `number:number` element as its part of a code.
@@ -989,9 +1007,9 @@ def const ODF_BARE_LITERALS as string init " $-+/():.,%";
  * @return {string} the fragment
  */
 func odfNumberCodeOf(src as bytes, node as Node) {
-    def least as int init odfCountAttr($src, $node, "min-integer-digits", 1);
-    def places as int init odfCountAttr($src, $node, "decimal-places", 0);
-    def leastPlaces as int init odfCountAttr($src, $node, "min-decimal-places", $places);
+    def least as int init odfDigitCount($src, $node, "min-integer-digits", 1);
+    def places as int init odfDigitCount($src, $node, "decimal-places", 0);
+    def leastPlaces as int init odfDigitCount($src, $node, "min-decimal-places", $places);
     def grouped as bool init nodeAttr($src, $node, "grouping") == "true";
     def body as string init odfIntegerPattern($least, $grouped) +
         odfDecimalPattern($places, $leastPlaces);
@@ -1017,7 +1035,7 @@ func odfIntegerPattern(least as int, grouped as bool) {
     # `#,##0` is how a code asks for grouping, and the three optional places
     # in front of the comma are part of that spelling.
     if ($zeros >= 4) {
-        return $body;
+        return groupedDigits($body, ",");
     }
     return "#,##" + strings.replicate("0", $zeros);
 }
@@ -1066,9 +1084,9 @@ func odfFactorCommas(src as bytes, node as Node) {
  * @return {string} the fragment
  */
 func odfScientificCodeOf(src as bytes, node as Node) {
-    def least as int init odfCountAttr($src, $node, "min-integer-digits", 1);
-    def places as int init odfCountAttr($src, $node, "decimal-places", 0);
-    def exponent as int init odfCountAttr($src, $node, "min-exponent-digits", 2);
+    def least as int init odfDigitCount($src, $node, "min-integer-digits", 1);
+    def places as int init odfDigitCount($src, $node, "decimal-places", 0);
+    def exponent as int init odfDigitCount($src, $node, "min-exponent-digits", 2);
     def sign as string init "+";
     if (nodeAttr($src, $node, "forced-exponent-sign") == "false") {
         $sign = "-";
@@ -1086,14 +1104,14 @@ func odfScientificCodeOf(src as bytes, node as Node) {
  * @return {string} the fragment
  */
 func odfFractionCodeOf(src as bytes, node as Node) {
-    def numerator as int init odfCountAttr($src, $node, "min-numerator-digits", 1);
+    def numerator as int init odfDigitCount($src, $node, "min-numerator-digits", 1);
     def head as string init "";
     # Whether the attribute is there at all is the difference between
     # `# ?/?` and `?/?`: absent means the value is entirely a fraction, and
     # present-and-zero means the whole part is optional. Checked against
     # what LibreOffice writes for each.
     if (strings.trim(nodeAttr($src, $node, "min-integer-digits")) != "") {
-        def whole as int init odfCountAttr($src, $node, "min-integer-digits", 0);
+        def whole as int init odfDigitCount($src, $node, "min-integer-digits", 0);
         $head = "# ";
         if ($whole > 0) {
             $head = strings.replicate("0", $whole) + " ";
@@ -1104,7 +1122,7 @@ func odfFractionCodeOf(src as bytes, node as Node) {
         return $head + strings.replicate("?", $numerator) + "/" +
             convert.toString($fixed);
     }
-    def digits as int init odfCountAttr($src, $node, "min-denominator-digits", 1);
+    def digits as int init odfDigitCount($src, $node, "min-denominator-digits", 1);
     return $head + strings.replicate("?", $numerator) + "/" +
         strings.replicate("?", $digits);
 }
@@ -1144,6 +1162,22 @@ func odfRepeated(src as bytes, node as Node, padded as string, plain as string) 
         return $padded;
     }
     return $plain;
+}
+
+/**
+ * A count of digits, bounded.
+ *
+ * A code longer than `MAX_FORMAT_CODE` is not applied, so more digits than
+ * that say nothing, and a file could ask for a code of many megabytes.
+ *
+ * @param src {bytes} the part the style is in
+ * @param node {Node} the element
+ * @param name {string} the attribute
+ * @param fallback {int} what an absent or unreadable attribute means
+ * @return {int} the count, at most `MAX_FORMAT_CODE`
+ */
+func odfDigitCount(src as bytes, node as Node, name as string, fallback as int) {
+    return math.min(odfCountAttr($src, $node, $name, $fallback), MAX_FORMAT_CODE);
 }
 
 /**

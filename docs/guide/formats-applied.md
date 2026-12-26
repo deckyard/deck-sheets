@@ -66,6 +66,9 @@ Conditions replace the sign rule, and the first matching section wins:
 [>=1000]0.0,"k";[<0]"owed";0.0
 ```
 
+A negative number in the first section keeps its minus sign, unless the
+condition is `[<0]` or `[<=0]`; the other sections show the magnitude.
+
 Dates and times use `yyyy`, `mmm`, `dddd`, `hh:mm:ss`, `AM/PM` and so on.
 `[h]` counts elapsed hours, so a timesheet can show 36 hours. `[Red]` and
 `[$-409]` are dropped from the output: a colour in a code does not set
@@ -94,6 +97,7 @@ both applications:
 
 - `#.##` shows a half as `.5`; `0.##` shows `0.5`.
 - A negative that rounds to zero shows `0.00`, not `-0.00`.
+- `0,000` shows 5 as `0,005`: the digits a code requires are grouped too.
 - `?/8` with no whole-number part shows the whole value in eighths: 2.25 is
   `18/8`.
 - With two sections the negative section renders the magnitude; the sign is

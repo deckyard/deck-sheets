@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - applying a number format code to a value.
 #
@@ -250,11 +250,21 @@ export func applyFormatIn(v as Value, code as string, locale as Locale) {
     if (not $numeric) {
         return asString($v);
     }
-    def section as string init numberSectionOf($sections, $amount);
-    if ($section == "") {
+    def index as int init numberSectionOf($sections, $amount);
+    if ($index < 0) {
+        return "###";
+    }
+    def guard as FormatGuard init guardOf($sections[$index]);
+    if ($guard.rest == "") {
         return "";
     }
-    return renderValueSection($v, $amount, $section, len($sections), $locale);
+    # The first section keeps the sign unless it is the negative one by its
+    # condition; any other spells out what it wants instead of a sign, which is
+    # the point of being able to write `0.00;(0.00)`.
+    def signed as bool init $index == 0 and
+        not ($guard.has and $guard.value == 0.0 and strings.startsWith($guard.op, "<") and
+        $guard.op != "<>");
+    return renderValueSection($v, $amount, $guard.rest, $signed, $locale);
 }
 
 /**
@@ -263,7 +273,7 @@ export func applyFormatIn(v as Value, code as string, locale as Locale) {
  * @param v {Value} the value, for the date path which wants the instant
  * @param amount {float} the value as a number
  * @param section {string} the section to render through
- * @param count {int} how many sections the code had
+ * @param signed {bool} whether a negative number shows its sign
  * @param locale {Locale} how to spell the separators and the names
  * @return {string} the rendering
  */
@@ -271,17 +281,14 @@ func renderValueSection(
     v as Value,
     amount as float,
     section as string,
-    count as int,
+    signed as bool,
     locale as Locale) {
     def visible as string init visibleSection($section);
     if (isDateSection($visible)) {
         return renderDateSection($v, $amount, $visible, $locale);
     }
-    # With two or more sections the negative one renders the magnitude: the
-    # sign is whatever that section spells out, which is the point of being
-    # able to write `0.00;(0.00)`.
     def shown as float init $amount;
-    if ($count > 1 and $shown < 0.0) {
+    if (not $signed and $shown < 0.0) {
         $shown = -$shown;
     }
     return renderNumberSection($shown, $visible, $locale);
@@ -374,7 +381,7 @@ func textSectionOf(sections as list of string) {
 }
 
 /**
- * The section a number is shown through.
+ * Which section a number is shown through.
  *
  * Conditions first, in order, because a code that states them says nothing
  * about sign. Otherwise the positions mean positive, negative and zero, and
@@ -382,7 +389,8 @@ func textSectionOf(sections as list of string) {
  *
  * @param sections {list of string} the code's sections
  * @param amount {float} the number
- * @return {string} the section to render through
+ * @return {int} the section's index, `-1` when every section has a condition
+ *   and none accepts the number, which both applications show as `###`
  */
 func numberSectionOf(sections as list of string, amount as float) {
     def guarded as bool init false;
@@ -393,28 +401,30 @@ func numberSectionOf(sections as list of string, amount as float) {
         }
         $guarded = true;
         if (guardAccepts($test, $amount)) {
-            return $test.rest;
+            return $i;
         }
     }
     if ($guarded) {
-        # Every condition declined. Both applications fall back to the last
-        # unguarded section, and show `###` when there is not one.
+        # Every condition declined: the first section without one is left.
         for (def i in 0..len($sections)) {
             def test as FormatGuard init guardOf($sections[$i]);
             if (not $test.has) {
-                return $sections[$i];
+                return $i;
             }
         }
-        return "\"###\"";
+        return -1;
     }
     if ($amount < 0.0 and len($sections) > 1) {
-        return $sections[1];
+        return 1;
     }
     if ($amount == 0.0 and len($sections) > 2) {
-        return $sections[2];
+        return 2;
     }
-    return $sections[0];
+    return 0;
 }
+
+/** A section's leading condition: the modifiers before it, its operator, its value. */
+def const GUARD_RE as string init '^((?:\[[^\]<>=][^\]]*\])*)\[(<=|>=|<>|<|>|=)([^\]]*)\]';
 
 /**
  * A condition on a section, such as `[>=100]`.
@@ -434,41 +444,27 @@ def struct FormatGuard {
 /**
  * Read a section's leading condition, if it has one.
  *
+ * Other modifiers may stand before it, as in `[Red][<=100]0`; they stay in
+ * `rest`.
+ *
  * @param section {string} the section
  * @return {FormatGuard} the condition, with `has` false when there is none
  */
 func guardOf(section as string) {
     def none as FormatGuard init FormatGuard{has: false, op: "", value: 0.0, rest: $section};
-    if (not strings.startsWith($section, "[")) {
+    def m as regex.Match init regex.find(GUARD_RE, $section);
+    if ($m.start < 0) {
         return $none;
     }
-    def close as int init strings.indexOf($section, "]");
-    if ($close < 0) {
-        return $none;
-    }
-    def inside as string init $section[1..$close];
-    def op as string init "";
-    for (def candidate in ["<=", ">=", "<>", "<", ">", "="]) {
-        if (strings.startsWith($inside, $candidate)) {
-            $op = $candidate;
-            break;
-        }
-    }
-    if ($op == "") {
-        return $none;
-    }
+    def op as string init $m.groups[1];
+    def inside as string init $m.groups[2];
     def amount as float init 0.0;
     try {
-        $amount = convert.toFloat(strings.trim($inside[len($op)..len($inside)]));
+        $amount = convert.toFloat(strings.trim($inside));
     } catch (e) {
         return $none;
     }
-    return FormatGuard{
-        has: true,
-        op: $op,
-        value: $amount,
-        rest: $section[$close + 1..len($section)]
-    };
+    return FormatGuard{has: true, op: $op, value: $amount, rest: $m.groups[0] + $section[$m.end..]};
 }
 
 /**
@@ -1048,20 +1044,37 @@ func literalAt(chars as list of string, at as int) {
 func emitPlain(amount as float, section as string, shape as NumShape, locale as Locale) {
     def digits as NumDigits init digitsOf($amount, $shape.fracSlots);
     def whole as string init $digits.whole;
-    if ($shape.grouped) {
-        $whole = groupedDigits($whole, $locale.grouping);
-    }
+    def template as NumTemplate init layOutNumber($section, $shape, $locale);
     if ($whole == "0" and leadingSlotsOptional($section, $shape)) {
         # `#.##` shows .5 rather than 0.5, where `0.##` shows the zero.
         $whole = "";
+    } elseif ($shape.grouped) {
+        # Padded first, so `0,000` shows 5 as 0,005.
+        def missing as int init math.max(requiredDigits($template) - len($whole), 0);
+        $whole = groupedDigits(strings.replicate("0", $missing) + $whole, $locale.grouping);
     }
-    def template as NumTemplate init layOutNumber($section, $shape, $locale);
     def filled as list of string init fillTemplate($template, $whole, $digits.decimals);
     def body as string init strings.join($filled, "");
     if ($digits.negative and not isZeroRendering($body)) {
         return "-" + $body;
     }
     return $body;
+}
+
+/**
+ * How many integer digits a layout always shows.
+ *
+ * @param template {NumTemplate} the layout
+ * @return {int} the integer slots from the first `0` on
+ */
+func requiredDigits(template as NumTemplate) {
+    def count as int init 0;
+    for (def i in 0..len($template.slots)) {
+        if ($template.parts[$i] == "int" and ($count > 0 or $template.slots[$i] == "0")) {
+            $count = $count + 1;
+        }
+    }
+    return $count;
 }
 
 /**
@@ -1913,7 +1926,7 @@ func dateTokenText(
  */
 func isMinuteToken(tokens as list of string, at as int) {
     def before as string init neighbourToken($tokens, $at, -1);
-    if (strings.startsWith($before, "h") or $before == "[h]") {
+    if (strings.startsWith($before, "h") or strings.startsWith($before, "[h")) {
         return true;
     }
     def after as string init neighbourToken($tokens, $at, 1);
@@ -2000,14 +2013,16 @@ func dayText(at as time.Time, width as int, locale as Locale) {
     if ($width < 3) {
         return padded(time.day($at), $width);
     }
-    def full as string init localeName($locale.days, time.weekday($at));
+    # `time.weekday` runs from Monday as 1 to Sunday as 7; the names start at Sunday.
+    def day as int init time.weekday($at) % 7;
+    def full as string init localeName($locale.days, $day);
     if ($full == "") {
         $full = time.format($at, "%A");
     }
     if ($width >= 4) {
         return $full;
     }
-    def short as string init localeName($locale.dayAbbrevs, time.weekday($at));
+    def short as string init localeName($locale.dayAbbrevs, $day);
     if ($short != "") {
         return $short;
     }
