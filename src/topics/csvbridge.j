@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the bridge to and from delimited text.
 # Spliced into sheets.j via include - not a standalone module.
@@ -44,9 +44,14 @@ export func readDelimited(body as string, delimiter as string, typed as bool) as
     if (len($delimiter) != 1) {
         fail("a delimiter is one character, not " + quoted($delimiter));
     }
+    # A byte order mark is not part of the first field; Excel writes one.
+    def text as string init $body;
+    if (strings.startsWith($text, "\uFEFF")) {
+        $text = $text[1..];
+    }
     def rows as list of list of string init [];
     try {
-        $rows = csv.parseDialect($body, csv.dialect($delimiter));
+        $rows = csv.parse($text, csv.dialect($delimiter));
     } catch (e) {
         fail("the text is not well-formed delimited data: " + $e.message);
     }
@@ -224,7 +229,7 @@ export func writeDelimited(wb as Workbook, sheetName as string, delimiter as str
         }
         $rows[] = $fields;
     }
-    return csv.formatDialect($rows, csv.dialect($delimiter));
+    return csv.format($rows, csv.dialect($delimiter));
 }
 
 /**

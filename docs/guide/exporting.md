@@ -59,4 +59,6 @@ which repeats the header row.
 
 Bold and italic select the matching standard PDF font, a background is a
 filled rectangle, and a border is drawn lines. A font family is not used:
-embedding one needs the font file.
+embedding one needs the font file. The standard fonts cover WinAnsi (Western
+European); a cell with any other character throws instead of printing something
+else. A line break in a cell shows as a space.

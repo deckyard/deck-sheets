@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - one-way exports: HTML, PDF, and records as JSON.
 # Spliced into sheets.j via include - not a standalone module.
@@ -290,15 +290,17 @@ export func toRecords(s as Sheet) as list of map of string to string {
  */
 func recordKeys(header as list of Value) {
     def out as list of string init [];
+    def taken as map of string to bool init {};
     for (def c in 0..len($header)) {
         def key as string init strings.trim(asString($header[$c]));
         def column as string init columnName($c);
         if ($key == "") {
             $key = $column;
         }
-        if (stringIndex($out, $key) >= 0) {
+        while (maps.has($taken, $key)) {
             $key = $key + " (" + $column + ")";
         }
+        $taken[$key] = true;
         $out[] = $key;
     }
     return $out;
@@ -357,7 +359,9 @@ export func toJsonLines(s as Sheet) as string {
  * @param s {Sheet} the sheet
  * @param size {PageSize} the paper to lay out on
  * @return {bytes} the PDF
- * @throws {Error} kind "limit" when the sheet is too large to lay out
+ * @throws {Error} kind "limit" when the sheet is too large to lay out; kind
+ *   "sheets" when a cell holds a character outside WinAnsi, which is what the
+ *   standard fonts cover
  * @example
  *   fs.writeBytes("q3.pdf", toPdf($s, a4()));
  */
@@ -471,16 +475,13 @@ func fillPage(
         $y = $y - $lineHeight;
     }
     def row as int init $from;
-    while ($row < len($lines) and $y >= $floor) {
+    # At least one row a page, or paper too small for its own margins would
+    # never get through the sheet.
+    while ($row < len($lines) and ($y >= $floor or $row == $from)) {
         def styles as list of Style init rowStyles($s, $row, len($lines[$row]));
         $page = drawRow($page, $styles, $lines[$row], $widths, $size, $y);
         $y = $y - $lineHeight;
         $row = $row + 1;
-    }
-    if ($row == $from) {
-        # Nothing fit, which would loop for ever. One row per page is the
-        # least-bad answer for paper too small for its own margins.
-        $row = $from + 1;
     }
     return PageFill{page: $page, nextRow: $row};
 }
@@ -578,8 +579,7 @@ func drawCell(
     if (borderToOoxml($st.border) != "") {
         $page = pdf.rect($page, $x, $y - 3, $width, $height, false);
     }
-    # As in the HTML export, through the cell's own number format.
-    def body as string init applyFormat($v, $st.format);
+    def body as string init pdfCellText($st, $v);
     if ($body == "") {
         return $page;
     }
@@ -670,17 +670,22 @@ func fitText(body as string, fontName as string, fontSize as int, room as int) {
     if (pdf.measureText($fontName, $fontSize, $body) <= convert.toFloat($room)) {
         return $body;
     }
-    def chars as list of string init strings.chars($body);
-    def keep as int init len($chars);
-    while ($keep > 0) {
-        def candidate as string init strings.join($chars[0..$keep], "") + "...";
-        if (pdf.measureText($fontName, $fontSize, $candidate) <=
+    # The longest prefix that fits, by halving: `low` always fits (or is 0).
+    def low as int init 0;
+    def high as int init len($body);
+    while ($high - $low > 1) {
+        def middle as int init ($low + $high) // 2;
+        if (pdf.measureText($fontName, $fontSize, $body[..$middle] + "...") <=
             convert.toFloat($room)) {
-            return $candidate;
+            $low = $middle;
+        } else {
+            $high = $middle;
         }
-        $keep = $keep - 1;
     }
-    return "";
+    if ($low == 0) {
+        return "";
+    }
+    return $body[..$low] + "...";
 }
 
 /**
@@ -741,7 +746,28 @@ func widestInColumn(s as Sheet, lines as list of list of Value, size as PageSize
  */
 func cellTextWidth(st as Style, v as Value, size as PageSize) {
     # The formatted text, or a column sized for `0.075` would clip `7.5%`.
-    return pdf.measureText(pdfFont($st), $size.fontSize, applyFormat($v, $st.format));
+    return pdf.measureText(pdfFont($st), $size.fontSize, pdfCellText($st, $v));
+}
+
+/**
+ * The text a cell shows on the page: one line, through its number format.
+ *
+ * @param st {Style} the cell's style
+ * @param v {Value} the cell's value
+ * @return {string} the text, a line break or a tab in it as a space
+ * @throws {Error} kind "sheets" when it holds a character the standard fonts
+ *   cannot show
+ */
+func pdfCellText(st as Style, v as Value) {
+    def body as string init applyFormat($v, $st.format);
+    if (regex.matches("[\\r\\n\\t]", $body)) {
+        $body = regex.replace("\\r\\n|[\\r\\n\\t]", $body, " ");
+    }
+    if (pdf.toWinAnsi($body, "") != $body) {
+        fail("the text " + quoted($body) +
+            " holds a character the standard PDF fonts cannot show (they cover WinAnsi)");
+    }
+    return $body;
 }
 
 /**

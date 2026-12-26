@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for csvbridge.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -105,4 +105,9 @@ func failOnWritingCsvForAMissingSheet() {
 
 func testWriteCsvRefusesAMissingSheet() {
     testing.assertThrows("failOnWritingCsvForAMissingSheet", ERROR_KIND);
+}
+
+func testAByteOrderMarkIsNotPartOfTheFirstField() {
+    def s as Sheet init readCsv("\uFEFFa,1\n", true).sheets[0];
+    testing.assertEqual(rows($s), [[text("a"), number(1.0)]]);
 }

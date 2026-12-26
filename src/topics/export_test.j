@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for export.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -242,4 +242,39 @@ func testExportsRefuseASheetTooLargeToLayOut() {
     # HTML string in memory.
     testing.assertThrows("failOnExportingTooManyRows", "limit");
     testing.assertEqual(MAX_EXPORT_ROWS, 100000);
+}
+
+func testEveryRecordKeyIsDistinct() {
+    testing.assertEqual(
+        recordKeys([text("A (C)"), text("A"), text("A"), text("A"), text("")]),
+        ["A (C)", "A", "A (C) (C)", "A (D)", "E"]);
+}
+
+func testAPageTooSmallForARowStillShowsEveryRow() {
+    def s as Sheet init sheetOf("S", [[text("head")], [text("ROWA")], [text("ROWB")]]);
+    def tiny as PageSize init PageSize{width: 200, height: 100, margin: 40, fontSize: 9};
+    def one as PageFill init fillPage($s, rows($s), [50.0], $tiny, 1);
+    testing.assertEqual($one.nextRow, 2);
+    testing.assertTrue(strings.contains(convert.toString($one.page), "ROWA"));
+}
+
+func testLongTextIsCutToTheLongestPrefixThatFits() {
+    def body as string init strings.replicate("abc ", 5000);
+    def started as time.Time init time.now();
+    def cut as string init fitText($body, "Helvetica", 9, 100);
+    testing.assertTrue(time.milliseconds(time.sub(time.now(), $started)) < 5000);
+    testing.assertTrue(strings.endsWith($cut, "..."));
+    testing.assertTrue(pdf.measureText("Helvetica", 9, $cut) <= 100.0);
+    def longer as string init $body[..len($cut) - 2] + "...";
+    testing.assertTrue(pdf.measureText("Helvetica", 9, $longer) > 100.0);
+    testing.assertEqual(fitText("abc", "Helvetica", 9, 1), "");
+}
+
+func exportTextOutsideWinAnsi() {
+    toPdf(sheetOf("S", [[text("\u6F22")]]), a4());
+}
+
+func testPdfTextOutsideTheStandardFontsIsRefused() {
+    testing.assertThrows("exportTextOutsideWinAnsi", ERROR_KIND);
+    testing.assertEqual(pdfCellText(style(), text("a\r\nb\tc")), "a b c");
 }
