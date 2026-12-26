@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the text and date halves of the formula function library.
 # Spliced into sheets.j via include - not a standalone module.
@@ -218,7 +218,20 @@ func countArg(flat as list of Value, at as int, fallback as int) {
     if (not $ok) {
         return -1;
     }
-    return math.trunc($amount);
+    return truncated($amount);
+}
+
+/**
+ * A number as an int, held within a billion of zero.
+ *
+ * Past any length, position or year a formula can use, so the clamp changes
+ * no result; `math.trunc` raises on a float too large for an int.
+ *
+ * @param amount {float} the number
+ * @return {int} the number without its fraction
+ */
+func truncated(amount as float) {
+    return math.trunc(math.max(-1000000000.0, math.min($amount, 1000000000.0)));
 }
 
 /**
@@ -327,8 +340,9 @@ func fnWeekday(flat as list of Value) {
     if (len($flat) > 1) {
         $kind = countArg($flat, 1, 1);
     }
-    # `time.weekday` is zero-based from Sunday.
-    def sunday as int init time.weekday($at);
+    # `time.weekday` runs from Monday as 1 to Sunday as 7; counted from Sunday
+    # as 0 here.
+    def sunday as int init time.weekday($at) % 7;
     if ($kind == 1) {
         return Value.Number{amount: convert.toFloat($sunday + 1)};
     }
@@ -605,7 +619,8 @@ func fnNow() {
  * A date from a year, a month and a day.
  *
  * A month or day outside its range rolls over, as in a spreadsheet:
- * `DATE(2026, 13, 1)` is January 2027. A year outside 1900-9999 is `#NUM!`.
+ * `DATE(2026, 13, 1)` is January 2027. A year outside 1900-9999, and a date
+ * past 2262, where `time.Time` ends, is `#NUM!`.
  *
  * @param flat {list of Value} the flattened arguments
  * @return {Value} the date, or an error value
@@ -644,7 +659,11 @@ func fnDate(flat as list of Value) {
     if (not $ok) {
         return Value.Err{code: ERR_NUM};
     }
-    return Value.Stamp{at: time.add($at, time.fromSeconds(($day - 1) * 86400)), dateOnly: true};
+    def seconds as int init time.unix($at) + ($day - 1) * DAY_SECONDS;
+    if ($seconds > MAX_UNIX or $seconds < time.unix(dateOrigin(false, true))) {
+        return Value.Err{code: ERR_NUM};
+    }
+    return Value.Stamp{at: time.fromUnix($seconds), dateOnly: true};
 }
 
 /**
@@ -688,11 +707,6 @@ func datePart(flat as list of Value, which as string) {
         when "hour" { return Value.Number{amount: convert.toFloat(time.hour($at))}; }
         when "minute" { return Value.Number{amount: convert.toFloat(time.minute($at))}; }
         when "second" { return Value.Number{amount: convert.toFloat(time.second($at))}; }
-        when "weekday" {
-            # One-based with Sunday first, which is the default a spreadsheet
-            # uses and not what `time.weekday` gives.
-            return Value.Number{amount: convert.toFloat(time.weekday($at) + 1)};
-        }
         else { return Value.Err{code: ERR_NAME}; }
     }
 }
@@ -717,7 +731,9 @@ func fnDateValue(flat as list of Value) {
     if (not $ok) {
         return Value.Err{code: ERR_VALUE};
     }
-    return Value.Stamp{at: $at, dateOnly: true};
+    # The day alone: a time of day in the text is dropped.
+    def day as int init (time.unix($at) + $at.offset) // DAY_SECONDS;
+    return Value.Stamp{at: time.fromUnix($day * DAY_SECONDS), dateOnly: true};
 }
 
 /**
@@ -742,8 +758,9 @@ func fnDays(flat as list of Value) {
     if (not $ok) {
         return Value.Err{code: ERR_VALUE};
     }
-    def seconds as int init time.seconds(time.sub($later, $earlier));
-    return Value.Number{amount: convert.toFloat($seconds // 86400)};
+    # Unix seconds: `time.sub` ends after 292 years.
+    def seconds as int init time.unix($later) - time.unix($earlier);
+    return Value.Number{amount: convert.toFloat($seconds // DAY_SECONDS)};
 }
 
 /**

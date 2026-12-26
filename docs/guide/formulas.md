@@ -55,6 +55,8 @@ bracketed, dot-qualified references and `;` between arguments.
 | `$B$3` | `[.$B$3]` |
 | `Sheet2!B3` | `[Sheet2.B3]` |
 | `'Second Sheet'!B3` | `['Second Sheet'.B3]` |
+| `SUM(A:C)` | `SUM([.A:.C])` |
+| `{1,2;3,4}` | `{1;2\|3;4}` |
 
 The ODS codec calls `toA1Formula` and `toOpenFormula`, so a formula keeps its
 meaning across formats. Without them an ODS-to-XLSX conversion would hand
@@ -74,10 +76,19 @@ It tolerates damage: an unterminated string or an unclosed bracket keeps what
 could be read, because its job is to round-trip whatever a file holds.
 `evaluate` refuses the same input, so the two have separate lexers.
 
+## Shared formulas
+
+XLSX and Gnumeric store a formula filled down a column once and let the other
+cells refer to it. Reading a workbook writes it out for each cell, with the
+relative references moved: `A1*$C$1` in `B1` is `A2*$C$1` in `B2`, and a
+reference moved off the grid is `#REF!`. Written back, each cell has its own
+expression. The row cursor holds one row, so there the cells that only refer to
+a formula have `""` as their `source`; their `cached` result is complete.
+
 ## Not handled
 
-Array formulas and XLSX shared-formula groups (one expression stored for a
-range, referenced by its siblings) read as their text. They round-trip but are
-not understood. The `_xlfn.` prefix Excel puts on newer functions is kept in
+An array formula reads as the text of its first cell. Whole-column and
+whole-row ranges (`A:A`, `1:3`) and inline arrays (`{1,2}`) are translated
+between the dialects but not evaluated. The `_xlfn.` prefix Excel puts on newer functions is kept in
 the stored expression and stripped before evaluation, so `_xlfn.XOR(...)`
 evaluates.

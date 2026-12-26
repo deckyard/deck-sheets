@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for fdialect.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -182,4 +182,68 @@ func testAQualifierScanDoesNotRunToTheEndOfTheFormula() {
     def started as time.Time init time.now();
     testing.assertTrue(len(toOpenFormula($source)) > len($source));
     testing.assertTrue(time.milliseconds(time.sub(time.now(), $started)) < 10000);
+}
+
+func testAnAbsoluteSheetLosesItsDollar() {
+    testing.assertEqual(toA1Formula("[$Sheet2.$A$1]"), "Sheet2!$A$1");
+    testing.assertEqual(toA1Formula("[$'My Data'.A1]"), "'My Data'!A1");
+}
+
+func testADeletedReferenceStaysAnError() {
+    testing.assertEqual(toA1Formula("SUM([#REF!.A1])"), "SUM(#REF!)");
+}
+
+func testACellLikeSheetNameIsQuotedInA1() {
+    testing.assertEqual(toA1Formula("[Q1.B2]"), "'Q1'!B2");
+}
+
+func testInlineArraysSwapTheirSeparators() {
+    testing.assertEqual(toOpenFormula('SUM({1,2;3,4})'), 'SUM({1;2|3;4})');
+    testing.assertEqual(toA1Formula('SUM({1;2|3;4})'), 'SUM({1,2;3,4})');
+}
+
+func testWholeColumnsAndRowsAreRanges() {
+    assertDialectPair("SUM(A:A)", "SUM([.A:.A])");
+    assertDialectPair("SUM($A:$C)", "SUM([.$A:.$C])");
+    assertDialectPair("SUM(1:3)", "SUM([.1:.3])");
+}
+
+func testANameWithALetterOutsideAsciiIsOneName() {
+    testing.assertEqual(toOpenFormula("\u00DCber1+A1"), "\u00DCber1+[.A1]");
+}
+
+/**
+ * A formula written for B1, as another cell of its group uses it.
+ *
+ * @param source {string} the expression
+ * @param at {string} the cell that uses it
+ * @return {string} the expression there
+ */
+func sharedAt(source as string, at as string) {
+    return sharedSourceAt(sharedFormulaOf(parseRef("B1"), $source), parseRef($at));
+}
+
+func testASharedExpressionMovesItsRelativeReferences() {
+    testing.assertEqual(sharedAt("A1*2", "B2"), "A2*2");
+    testing.assertEqual(sharedAt("$A$1+A$1+$A1", "C3"), "$A$1+B$1+$A3");
+    testing.assertEqual(sharedAt("SUM(A1:$A$9,Q!C1)", "B4"), "SUM(A4:$A$9,Q!C4)");
+    testing.assertEqual(sharedAt("SUM(A:A)+SUM(1:$3)", "C2"), "SUM(B:B)+SUM(2:$3)");
+    testing.assertEqual(
+        sharedAt('IF(A1="B1",{1,2;3,4},LOG10(A1))', "B2"),
+        'IF(A2="B1",{1,2;3,4},LOG10(A2))');
+    testing.assertEqual(sharedAt("'My !A1'!A1", "B2"), "'My !A1'!A2");
+}
+
+func testASharedReferenceMovedOffTheGridIsAnError() {
+    testing.assertEqual(sharedAt("A1+1", "A1"), "#REF!+1");
+    testing.assertEqual(sharedAt("SUM(A1:C1)", "A1"), "SUM(#REF!)");
+    testing.assertEqual(movedEnd(refEndOf("A1048576"), 1, 0), "");
+}
+
+func failOnTooMuchSharedText() {
+    checkSharedText("S", MAX_SHARED_TEXT + 1);
+}
+
+func testSharedTextIsCapped() {
+    testing.assertThrows("failOnTooMuchSharedText", "limit");
 }

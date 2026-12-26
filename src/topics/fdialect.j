@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - translating formulas between the A1 and OpenFormula dialects.
 # Spliced into sheets.j via include - not a standalone module.
@@ -88,9 +88,19 @@ export func toOpenFormula(source as string) as string {
 func tokenizeOpenFormula(chars as list of string) {
     def out as list of Piece init [];
     def plain as string init "";
+    def inArray as bool init false;
     def i as int init 0;
     while ($i < len($chars)) {
         def ch as string init $chars[$i];
+        if ($ch == '{' or $ch == '}') {
+            $inArray = $ch == '{';
+        } elseif ($ch == "|" and $inArray) {
+            # An inline array's rows are separated by `|` here, by `;` in A1.
+            $ch = ";";
+            $plain = $plain + $ch;
+            $i = $i + 1;
+            continue;
+        }
         if ($ch != "\"" and $ch != "[" and $ch != ";") {
             $plain = $plain + $ch;
             $i = $i + 1;
@@ -141,12 +151,22 @@ func tokenizeOpenFormula(chars as list of string) {
 func tokenizeA1(chars as list of string) {
     def out as list of Piece init [];
     def plain as string init "";
+    def inArray as bool init false;
+    def hasColon as bool init charIndexFrom($chars, ":", 0) >= 0;
     def i as int init 0;
     while ($i < len($chars)) {
         def ch as string init $chars[$i];
         def span as int init 0;
+        if ($ch == '{' or $ch == '}') {
+            $inArray = $ch == '{';
+        } elseif ($ch == ";" and $inArray) {
+            $ch = "|";
+        }
         if ($ch != "\"" and $ch != ",") {
             $span = referenceSpanAt($chars, $i);
+            if ($span == 0 and $hasColon) {
+                $span = wholeRangeSpanAt($chars, $i);
+            }
             if ($span == 0) {
                 $plain = $plain + $ch;
                 $i = $i + 1;
@@ -290,6 +310,63 @@ func referenceSpanAt(chars as list of string, at as int) {
 }
 
 /**
+ * How many characters a whole-column or whole-row range spans, if one starts here.
+ *
+ * `A:C`, `$A:$C` or `1:3`, optionally sheet-qualified. The evaluator does not
+ * know these; the translator has to, because OpenFormula brackets them too.
+ *
+ * @param chars {list of string} the characters
+ * @param at {int} the index to test
+ * @return {int} the range's length, or 0 when there is none here
+ */
+func wholeRangeSpanAt(chars as list of string, at as int) {
+    if ($at > 0 and
+        (isNameByte($chars[$at - 1]) or $chars[$at - 1] == ":" or
+        $chars[$at - 1] == "$")) {
+        return 0;
+    }
+    def from as int init sheetQualifierEnd($chars, $at);
+    def columns as int init axisSpan($chars, $from, true);
+    def rows as int init axisSpan($chars, $from, false);
+    def first as int init math.max($columns, $rows);
+    def colon as int init $from + $first;
+    if ($first == 0 or $colon >= len($chars) or $chars[$colon] != ":") {
+        return 0;
+    }
+    def second as int init axisSpan($chars, $colon + 1, $columns > 0);
+    def end as int init $colon + 1 + $second;
+    if ($second == 0 or followedByName($chars, $end) or
+        ($end < len($chars) and ($chars[$end] == "!" or $chars[$end] == "$"))) {
+        return 0;
+    }
+    return $end - $at;
+}
+
+/**
+ * How many characters a column name or a row number spans, with its `$`.
+ *
+ * @param chars {list of string} the characters
+ * @param at {int} the index to test
+ * @param letters {bool} true for a column name, false for a row number
+ * @return {int} the length, or 0 when neither a name nor a number starts here
+ */
+func axisSpan(chars as list of string, at as int, letters as bool) {
+    def i as int init $at;
+    if ($i < len($chars) and $chars[$i] == "$") {
+        $i = $i + 1;
+    }
+    def from as int init $i;
+    while ($i < len($chars) and
+        (($letters and isLetter($chars[$i])) or (not $letters and isDigit($chars[$i])))) {
+        $i = $i + 1;
+    }
+    if ($i == $from or ($letters and $i - $from > MAX_COLUMN_LETTERS)) {
+        return 0;
+    }
+    return $i - $at;
+}
+
+/**
  * Whether the position begins a `(` or continues a name.
  *
  * Both mean what preceded it was not a cell reference: `LOG10(` is a call,
@@ -410,10 +487,11 @@ func quotedQualifierEnd(chars as list of string, at as int) {
  * Whether a character can appear inside an unquoted name.
  *
  * @param ch {string} a single character
- * @return {bool} whether it is a letter, a digit, an underscore or a dot
+ * @return {bool} whether it is a letter of any script, a digit, an underscore
+ *   or a dot
  */
 func isNameByte(ch as string) {
-    return isLetter($ch) or isDigit($ch) or $ch == "_" or $ch == ".";
+    return isLetter($ch) or isDigit($ch) or $ch == "_" or $ch == "." or $ch > "~";
 }
 
 /**
@@ -423,7 +501,7 @@ func isNameByte(ch as string) {
  * @return {bool} whether it is a letter
  */
 func isLetter(ch as string) {
-    return $ch != "" and strings.indexOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", strings.upper($ch)) >= 0;
+    return ($ch >= "A" and $ch <= "Z") or ($ch >= "a" and $ch <= "z");
 }
 
 /**
@@ -518,7 +596,8 @@ func needsOpenFormulaQuotes(sheetName as string) {
  * Unwrap the inside of an OpenFormula bracket into A1.
  *
  * `.B3` becomes `B3`, `.A1:.A5` becomes `A1:A5`, `Sheet2.B3` becomes
- * `Sheet2!B3`, and `'Second Sheet'.B3` becomes `'Second Sheet'!B3`.
+ * `Sheet2!B3`, and `'Second Sheet'.B3` becomes `'Second Sheet'!B3`. The `$`
+ * of an absolute sheet (`$Sheet2.B3`) is dropped: A1 has no spelling for it.
  *
  * @param inner {string} what stood between `[` and `]`
  * @return {string} the A1 spelling
@@ -543,6 +622,13 @@ func unbracketReference(inner as string) {
  * @return {string} the A1 spelling
  */
 func unqualifyPart(part as string) {
+    if (strings.startsWith($part, "#REF!")) {
+        # A deleted sheet: `[#REF!.A1]` is the error, not a sheet by that name.
+        return "#REF!";
+    }
+    if (strings.startsWith($part, "$") and strings.contains($part, ".")) {
+        $part = $part[1..len($part)];
+    }
     if (strings.startsWith($part, ".")) {
         return $part[1..len($part)];
     }
@@ -558,6 +644,9 @@ func unqualifyPart(part as string) {
     def dot as int init strings.indexOf($part, ".");
     if ($dot < 0) {
         return $part;
+    }
+    if (needsSheetQuotes($part[..$dot])) {
+        return "'" + $part[..$dot] + "'!" + $part[$dot + 1..len($part)];
     }
     return $part[..$dot] + "!" +
         $part[$dot + 1..len($part)];
@@ -596,4 +685,202 @@ func closingSheetQuoteAt(part as string) {
 func dropSheet(part as string) {
     def halves as list of string init splitSheetRef($part);
     return $halves[1];
+}
+
+# --- one expression stored for many cells -----------------------------------
+
+/**
+ * The most characters the expanded formulas of one sheet may add up to.
+ *
+ * A follower costs a few bytes in the file and a whole expression in memory,
+ * so a small file could ask for gigabytes.
+ */
+export def const MAX_SHARED_TEXT as int init 67108864;
+
+/**
+ * One end of a reference, taken apart so it can be moved.
+ *
+ * @field sheet {string} the qualifier with its `!`, or `""`
+ * @field col {int} the zero-based column, `-1` for a whole-row range
+ * @field colFixed {bool} whether the column carries a `$`
+ * @field row {int} the zero-based row, `-1` for a whole-column range
+ * @field rowFixed {bool} whether the row carries a `$`
+ */
+def struct RefEnd {
+    sheet as string,
+    col as int,
+    colFixed as bool,
+    row as int,
+    rowFixed as bool
+};
+
+/**
+ * One piece of a shared expression: text, or a reference.
+ *
+ * @field literal {string} the text, when `ends` is empty
+ * @field ends {list of RefEnd} a reference's one or two ends
+ */
+def struct SharedPiece {
+    literal as string,
+    ends as list of RefEnd
+};
+
+/**
+ * An expression other cells use, and the cell it was written for.
+ *
+ * @field at {Ref} the cell that holds the text
+ * @field pieces {list of SharedPiece} the expression, taken apart
+ */
+def struct SharedFormula {
+    at as Ref,
+    pieces as list of SharedPiece
+};
+
+/**
+ * Take an expression apart once, for {@link sharedSourceAt}.
+ *
+ * @param at {Ref} the cell the expression was written for
+ * @param source {string} the expression in A1, with no leading `=`
+ * @return {SharedFormula} the expression
+ */
+func sharedFormulaOf(at as Ref, source as string) {
+    def pieces as list of SharedPiece init [];
+    for (def one in tokenizeA1(strings.chars($source))) {
+        def piece as Piece init $one;
+        match ($piece) {
+            when Ref(r) {
+                def ends as list of RefEnd init [];
+                def colon as int init rangeColonAt($r.body);
+                if ($colon < 0) {
+                    $ends[] = refEndOf($r.body);
+                } else {
+                    $ends[] = refEndOf($r.body[..$colon]);
+                    $ends[] = refEndOf($r.body[$colon + 1..]);
+                }
+                $pieces[] = SharedPiece{literal: "", ends: $ends};
+            }
+            when Str(s) { $pieces[] = SharedPiece{literal: "\"" + $s.body + "\"", ends: []}; }
+            when Sep { $pieces[] = SharedPiece{literal: ",", ends: []}; }
+            when Other(o) {
+                # The tokeniser hands an array's row separator over in
+                # OpenFormula's spelling.
+                $pieces[] = SharedPiece{literal: strings.replace($o.body, "|", ";"), ends: []};
+            }
+        }
+    }
+    return SharedFormula{at: $at, pieces: $pieces};
+}
+
+/**
+ * One end of a reference, from its A1 spelling.
+ *
+ * @param body {string} such as `$B3`, `Sheet2!A1`, `$C` or `7`
+ * @return {RefEnd} the end
+ */
+func refEndOf(body as string) {
+    def bang as int init strings.lastIndexOf($body, "!");
+    def m as regex.Match init regex.find("([$]?)([A-Za-z]*)([$]?)([0-9]*)$", $body[$bang + 1..]);
+    def col as int init -1;
+    def row as int init -1;
+    def rowFixed as bool init $m.groups[2] == "$";
+    if ($m.groups[1] != "") {
+        $col = columnIndex($m.groups[1]);
+    } else {
+        $rowFixed = $m.groups[0] == "$";
+    }
+    if ($m.groups[3] != "") {
+        $row = convert.toInt($m.groups[3]) - 1;
+    }
+    return RefEnd{
+        sheet: $body[..$bang + 1],
+        col: $col,
+        colFixed: $m.groups[0] == "$",
+        row: $row,
+        rowFixed: $rowFixed
+    };
+}
+
+/**
+ * A shared expression as another cell uses it.
+ *
+ * Relative references move by the distance between the cells, `$` ones stay,
+ * and one moved off the grid becomes `#REF!`.
+ *
+ * @param shared {SharedFormula} the expression
+ * @param at {Ref} the cell that uses it
+ * @return {string} the expression for that cell
+ * @example
+ *   sharedSourceAt(sharedFormulaOf(ref(0, 1), "A1*$C$1"), ref(1, 1));   # "A2*$C$1"
+ */
+func sharedSourceAt(shared as SharedFormula, at as Ref) {
+    def down as int init $at.row - $shared.at.row;
+    def right as int init $at.col - $shared.at.col;
+    def out as list of string init [];
+    for (def piece in $shared.pieces) {
+        if (len($piece.ends) == 0) {
+            $out[] = $piece.literal;
+            continue;
+        }
+        def spelled as list of string init [];
+        for (def end in $piece.ends) {
+            $spelled[] = movedEnd($end, $down, $right);
+        }
+        if (lists.contains($spelled, "")) {
+            $out[] = "#REF!";
+        } else {
+            $out[] = strings.join($spelled, ":");
+        }
+    }
+    return strings.join($out, "");
+}
+
+/**
+ * One end of a reference, moved.
+ *
+ * @param end {RefEnd} the end
+ * @param down {int} how many rows the expression moves
+ * @param right {int} how many columns it moves
+ * @return {string} its A1 spelling, `""` when it leaves the grid
+ */
+func movedEnd(end as RefEnd, down as int, right as int) {
+    def out as string init $end.sheet;
+    if ($end.col >= 0) {
+        def col as int init $end.col;
+        if ($end.colFixed) {
+            $out = $out + "$";
+        } else {
+            $col = $col + $right;
+        }
+        if ($col < 0 or $col > MAX_COLUMN) {
+            return "";
+        }
+        $out = $out + columnName($col);
+    }
+    if ($end.row >= 0) {
+        def row as int init $end.row;
+        if ($end.rowFixed) {
+            $out = $out + "$";
+        } else {
+            $row = $row + $down;
+        }
+        if ($row < 0 or $row > MAX_ROW) {
+            return "";
+        }
+        $out = $out + convert.toString($row + 1);
+    }
+    return $out;
+}
+
+/**
+ * Refuse a sheet whose shared expressions expand past `MAX_SHARED_TEXT`.
+ *
+ * @param name {string} the sheet name, for the message
+ * @param size {int} the characters so far
+ * @throws {Error} kind "limit" past the cap
+ */
+func checkSharedText(name as string, size as int) {
+    if ($size > MAX_SHARED_TEXT) {
+        failLimit("the shared formulas of " + quoted($name) + " expand past " +
+            convert.toString(MAX_SHARED_TEXT) + " characters");
+    }
 }

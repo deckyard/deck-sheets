@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for ffn.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -160,4 +160,20 @@ func testArgumentsAreFlattenedAcrossSpans() {
     # An aggregate takes spans, single cells and literals in any mixture.
     assertFn("SUM(A3,B3:C3,4)", "10");
     assertFn("COUNT(A3:E3,\"x\",7)", "6");
+}
+
+func testAResultPastTheFloatRangeIsANumError() {
+    def wb as Workbook init addSheet(
+        newWorkbook(),
+        sheetOf("S", [[number(1.7e308), number(1.7e308)]]));
+    for (def source in [
+        "A1*10",
+        "A1+B1",
+        "10^400",
+        "SUM(A1:B1)",
+        "AVERAGE(A1:B1)",
+        "SUMIF(A1:B1,\">1\")"
+    ]) {
+        testing.assertEqual(asString(evaluate($wb, "S", $source)), "#NUM!");
+    }
 }

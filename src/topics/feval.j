@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the formula evaluator.
 # Spliced into sheets.j via include - not a standalone module.
@@ -62,8 +62,8 @@ def struct Scope {
  * @param source {string} the formula in A1; a leading `=` is dropped
  * @return {Value} the result
  * @throws {Error} kind "sheets" when the workbook has no such sheet, or the
- *   formula is not a well-formed expression or exceeds `MAX_FORMULA_DEPTH` or
- *   `MAX_FORMULA_TOKENS`
+ *   formula is not a well-formed expression; kind "limit" when it exceeds
+ *   `MAX_FORMULA_DEPTH` or `MAX_FORMULA_TOKENS`
  * @example
  *   evaluate($wb, "Sheet1", "SUM(B2:B10)*1.2");
  */
@@ -1079,27 +1079,20 @@ func arithmetic(symbol as string, left as Value, right as Value) {
     if (not $ok) {
         return Value.Err{code: ERR_VALUE};
     }
-    match ($symbol) {
-        when "+" { return guardedNumber($a + $b); }
-        when "-" { return guardedNumber($a - $b); }
-        when "*" { return guardedNumber($a * $b); }
-        when "/" { return divide($a, $b); }
-        when "^" { return power($a, $b); }
-        else { return Value.Err{code: ERR_VALUE}; }
+    # Jennifer raises on a non-finite float rather than producing one, and that
+    # raise would abort a recalculation. `#NUM!` is the spreadsheet answer.
+    try {
+        match ($symbol) {
+            when "+" { return Value.Number{amount: $a + $b}; }
+            when "-" { return Value.Number{amount: $a - $b}; }
+            when "*" { return Value.Number{amount: $a * $b}; }
+            when "/" { return divide($a, $b); }
+            when "^" { return power($a, $b); }
+            else { return Value.Err{code: ERR_VALUE}; }
+        }
+    } catch (e) {
+        return Value.Err{code: ERR_NUM};
     }
-}
-
-/**
- * A number, unless the arithmetic overflowed.
- *
- * Jennifer raises on a non-finite float rather than producing one, and that
- * raise would abort a recalculation. `#NUM!` is the spreadsheet answer.
- *
- * @param amount {float} the result
- * @return {Value} the number, or `#NUM!`
- */
-func guardedNumber(amount as float) {
-    return Value.Number{amount: $amount};
 }
 
 /**

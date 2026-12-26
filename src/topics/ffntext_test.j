@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for ffntext.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -186,4 +186,21 @@ func testTextFunctionsRefuseMissingArguments() {
     assertFn("MID(D1,1)", "#VALUE!");
     assertFn("SUBSTITUTE(D1,\"a\")", "#VALUE!");
     assertFn("DATE(2026,1)", "#VALUE!");
+}
+
+func testAHugeCountIsClampedRatherThanThrown() {
+    assertFn("LEFT(\"abc\",1E300)", "abc");
+    assertFn("MID(\"abc\",2,9E18)", "bc");
+}
+
+func testWeekdayOfASunday() {
+    # 2026-10-04 is a Sunday.
+    assertFn("WEEKDAY(DATE(2026,10,4))", "1");
+    assertFn("WEEKDAY(DATE(2026,10,4),2)", "7");
+    assertFn("WEEKDAY(DATE(2026,10,3))", "7");
+}
+
+func testADatePastTheClockIsANumError() {
+    assertFn("DATE(2026,1,1E15)", "#NUM!");
+    assertFn("DATEVALUE(\"2026-10-02T14:30:00\")*1", "46297");
 }

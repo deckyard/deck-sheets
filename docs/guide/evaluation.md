@@ -77,6 +77,8 @@ total (`B3` is `B2+A3`, `B4` is `B3+A4`, ...) computes correctly. Each cell is
 computed once, so a column where every cell refers to the one above twice is
 linear, not 2^n.
 
+A result past the range of a float is `#NUM!`.
+
 | Limit | Value | Bounds | Past it |
 |---|---|---|---|
 | `MAX_FORMULA_DEPTH` | 64 | bracket nesting and runs of prefix operators such as `----1` (Excel™'s own nesting limit) | throws |
@@ -109,7 +111,7 @@ About 110, besides the arithmetic and comparison operators, `&` and `%`:
 - **Criteria**: `SUMIF`, `COUNTIF`
 - **Lookup**: `VLOOKUP`, `HLOOKUP`, `INDEX`, `MATCH` (match types 0, 1 and
   -1), `ROW`, `COLUMN`, `ROWS`, `COLUMNS`
-- **Dates**: `TODAY`, `NOW`, `DATE` (`#NUM!` for a year outside 1900-9999),
+- **Dates**: `TODAY`, `NOW`, `DATE` (`#NUM!` before 1900 and past 2262-04-11),
   `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE`, `SECOND`, `WEEKDAY`, `DATEVALUE`,
   `DAYS`, `EDATE` (clamps to the end of a shorter month)
 

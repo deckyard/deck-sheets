@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the formula function library.
 # Spliced into sheets.j via include - not a standalone module.
@@ -191,6 +191,24 @@ func numbersIn(values as list of Value) {
  */
 func applyAggregate(name as string, flat as list of Value) {
     def numbers as list of float init numbersIn($flat);
+    try {
+        return aggregateOf($name, $numbers);
+    } catch (e) {
+        # Jennifer raises on a float overflow, which would abort a whole
+        # recalculation; the spreadsheet's answer is a value.
+        return Value.Err{code: ERR_NUM};
+    }
+}
+
+/**
+ * Work out an aggregate.
+ *
+ * @param name {string} the function name
+ * @param numbers {list of float} the numbers among the arguments
+ * @return {Value} the result, or `#NAME?` when this family declines
+ * @throws {Error} kind "runtime" when a total overflows a float
+ */
+func aggregateOf(name as string, numbers as list of float) {
     match ($name) {
         when "SUM" { return numberResult(totalOf($numbers)); }
         when "PRODUCT" { return numberResult(productOf($numbers)); }
@@ -338,14 +356,10 @@ func statValue(numbers as list of float, which as string) {
 }
 
 /**
- * A number as a value, with a non-finite result turned into `#NUM!`.
- *
- * Jennifer raises on a non-finite float rather than producing one, and a
- * raise here would abort a whole recalculation, so the arithmetic is done
- * where it can be caught.
+ * A number as a value.
  *
  * @param amount {float} the result
- * @return {Value} the number, or `#NUM!`
+ * @return {Value} the number
  */
 func numberResult(amount as float) {
     return Value.Number{amount: $amount};

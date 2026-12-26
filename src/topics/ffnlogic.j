@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the conditionals and lookups.
 # Spliced into sheets.j via include - not a standalone module.
@@ -514,8 +514,13 @@ func fnSumIf(args as list of Expr, book as Workbook, scope as Scope) {
         } catch (e) {
             $ok = false;
         }
-        if ($ok) {
+        if (not $ok) {
+            continue;
+        }
+        try {
             $total = $total + $amount;
+        } catch (e) {
+            return Value.Err{code: ERR_NUM};
         }
     }
     return Value.Number{amount: $total};
@@ -794,7 +799,7 @@ func orderedMatch(haystack as list of Value, needle as Value, how as int) {
 func numberOrZeroInt(v as Value) {
     def out as int init 0;
     try {
-        $out = math.trunc(asNumber($v));
+        $out = truncated(asNumber($v));
     } catch (e) {
         $out = 0;
     }
@@ -821,7 +826,7 @@ func indexArg(arg as Expr, book as Workbook, scope as Scope) {
     if (not $ok) {
         return -1;
     }
-    return math.trunc($amount);
+    return truncated($amount);
 }
 
 /**

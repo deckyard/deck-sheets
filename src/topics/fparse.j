@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - the formula parser: tokens to an expression tree.
 # Spliced into sheets.j via include - not a standalone module.
@@ -136,7 +136,8 @@ def struct Parsed {
  * @param source {string} the formula in A1; a leading `=` is dropped
  * @return {Expr} the tree
  * @throws {Error} kind "sheets" when the formula is empty or not a well-formed
- *   expression, or exceeds `MAX_FORMULA_DEPTH` or `MAX_FORMULA_TOKENS`
+ *   expression, kind "limit" when it exceeds `MAX_FORMULA_DEPTH` or
+ *   `MAX_FORMULA_TOKENS`
  * @example
  *   parseFormula("1 + SUM(A1:A5) * 2");
  */

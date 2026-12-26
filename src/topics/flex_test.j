@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 # sheets - tests for flex.j.
 # Spliced into sheets_test.j via include - not a standalone module.
@@ -136,4 +136,8 @@ func testErrorCodeConstants() {
     testing.assertEqual(ERR_NUM, "#NUM!");
     testing.assertEqual(ERR_NA, "#N/A");
     testing.assertEqual(ERR_CIRCULAR, ERR_REF);
+}
+
+func testANameMayHoldALetterOutsideAscii() {
+    testing.assertEqual(len(tagsOf("\u00DCbersicht+1")), len(tagsOf("Uebersicht+1")));
 }
