@@ -145,7 +145,7 @@ The zero value is `Empty`, which is also what an absent cell reads as.
 | `hasSheet(wb as Workbook, name as string)` | Whether the sheet exists |
 | `sheetNames(wb as Workbook)` | The sheet names in file order |
 | `putSheet(wb as Workbook, s as Sheet)` | Replace the sheet of the same name, or append |
-| `addSheet(wb as Workbook, s as Sheet)` | Append; throws on a duplicate name |
+| `addSheet(wb as Workbook, s as Sheet)` | Append; throws on a duplicate name, ignoring case |
 | `removeSheet(wb as Workbook, name as string)` | Remove; throws on the last sheet |
 | `renameSheet(wb as Workbook, from as string, to2 as string)` | Rename in place |
 | `setColumnWidth(s as Sheet, column as string, width as float)` | A column's width in characters; `0.0` returns it to the default |
@@ -155,6 +155,8 @@ The zero value is `Empty`, which is also what an absent cell reads as.
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `MAX_COLUMN_WIDTH` | 255.0 | The widest column XLSX allows, in characters |
+| `MAX_DENSE_CELLS` | 16000000 | Cells `rows`, `valuesIn` and the CSV writers will lay out, blank ones included |
+| `MAX_CELL_TEXT` | 32767 | Characters in one cell an XLSX file may hold; `writeXlsx` refuses more |
 
 ### `Sheet`
 
@@ -396,7 +398,7 @@ One change for `patchXlsxCells`.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `MAX_FORMATTED` | 1e15 | Above this magnitude a number renders plainly |
+| `MAX_FORMATTED` | 1e15 | From this magnitude on a number renders plainly |
 | `MAX_FORMAT_CODE` | 255 | A longer code is not read; the value renders plainly |
 
 ### `Locale`
@@ -428,7 +430,7 @@ See [Evaluating formulas](guide/evaluation.md).
 | `ERR_VALUE` | `#VALUE!` | An argument of the wrong type |
 | `ERR_REF` | `#REF!` | A reference to nothing |
 | `ERR_NAME` | `#NAME?` | Unknown function or defined name |
-| `ERR_NUM` | `#NUM!` | A number outside the operation's domain, or a range over `MAX_RANGE_CELLS` |
+| `ERR_NUM` | `#NUM!` | A number outside the operation's domain, or ranges over `MAX_RANGE_CELLS` or `MAX_FORMULA_CELLS` |
 | `ERR_NA` | `#N/A` | A lookup found nothing |
 | `ERR_CIRCULAR` | `#REF!` | A formula depends on itself |
 | `MAX_SHARED_TEXT` | 67108864 | Characters one sheet's shared formulas may expand to on read |
@@ -436,7 +438,8 @@ See [Evaluating formulas](guide/evaluation.md).
 | `MAX_FORMULA_TOKENS` | 512 | Tokens in one formula; parsing is quadratic in it |
 | `MAX_RESOLVED_CELLS` | 500000 | Cells one evaluation may resolve |
 | `MAX_RANGE_CELLS` | 1000000 | Cells one range may cover |
-| `MAX_TEXT_RESULT` | 32767 | Characters in one text result, which bounds `REPT` |
+| `MAX_FORMULA_CELLS` | 2000000 | Cells all ranges and references of one formula may cover |
+| `MAX_TEXT_RESULT` | 32767 | Characters in one text result, which bounds `REPT`, `SUBSTITUTE` and `REPLACE` |
 | `MAX_TEXT_GROWTH` | 2097152 | Characters one evaluation may build by concatenation |
 
 ### `Recalculated`
@@ -499,6 +502,7 @@ One-way; see [Exporting](guide/exporting.md).
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `MAX_EXPORT_ROWS` | 100000 | Rows past which every export refuses the sheet |
+| `MAX_EXPORT_CELLS` | 4000000 | Cells past which every export refuses the sheet, blank ones included |
 
 ### `PageSize`
 

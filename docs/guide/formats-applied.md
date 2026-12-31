@@ -67,9 +67,9 @@ A negative number in the first section keeps its minus sign, unless the
 condition is `[<0]` or `[<=0]`; the other sections show the magnitude.
 
 Dates and times use `yyyy`, `mmm`, `dddd`, `hh:mm:ss`, `AM/PM` and so on.
-`[h]` counts elapsed hours, so a timesheet can show 36 hours. `[Red]` and
-`[$-409]` are dropped from the output: a colour in a code does not set
-`Style.colour`.
+`[h]` counts elapsed hours, so a timesheet can show 36 hours. `ss.0` shows
+tenths of a second. `[Red]` and `[$-409]` are dropped from the output: a colour
+in a code does not set `Style.colour`. The currency of `[$€-407]` is shown.
 
 `m` is the month in `mm/dd/yyyy` and the minute in `hh:mm`. As in both
 applications, an `m` next to an hour or seconds token means minutes.
@@ -79,7 +79,10 @@ there is no column here. A skip (`_x`) renders as one space.
 
 A code longer than `MAX_FORMAT_CODE` (255) is not read and the value renders
 plainly, as does a number larger than `MAX_FORMATTED` (1e15), past which the
-digit arithmetic would overflow. See
+digits would not be exact. The same goes for a malformed code: a second decimal
+point, an `E+` without a digit, a fraction whose denominator is missing or 0.
+Digits are rounded on the number's 15 significant ones, so `1.005` shows as
+`1.01` through `0.00`. See
 [Reading untrusted files](untrusted.md#a-format-code-is-untrusted-input-too).
 
 ## Where the rules come from
@@ -105,8 +108,8 @@ is listed at the top of `tools/formula-oracle.txt` with the reason. Three of
 them:
 
 - a serial below 61 falls on either side of Excel™'s 1900 leap-year bug;
-- a fractional second is rounded here and by Gnumeric, truncated by
-  LibreOffice;
+- a fractional second no placeholder shows is rounded here and by Gnumeric,
+  truncated by LibreOffice;
 - a negative serial is not a date, the two show different days for it, and
   this deck shows the number.
 

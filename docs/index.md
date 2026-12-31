@@ -57,7 +57,6 @@ workbook came from. Install with `jvc add @deckyard/sheets`; it needs Jennifer
   (`mmmmm` comes back as `mmm`) or `_x` / `*x` padding (dropped).
 - **PDF text outside WinAnsi.** The standard PDF fonts cover Western European
   text; export throws for any other character.
-- **A cell limit per workbook.** The limit of a million cells is per sheet.
 - Charts, images, pivot tables, macros, and `.xls` (the old binary format).
 
 ## Trademarks

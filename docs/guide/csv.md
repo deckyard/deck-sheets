@@ -12,7 +12,10 @@ fs.writeString("out.csv", sheet.writeCsv($wb, ""));
 `writeDelimited(wb, sheetName, delimiter)` take any one-character separator;
 TSV goes through the same code. A write takes one sheet, the first when
 `sheetName` is `""`. A read produces one sheet named `CSV_SHEET_NAME`
-(`"Sheet1"`). A byte order mark at the start of the text is skipped.
+(`"Sheet1"`). A byte order mark at the start of the text is skipped. A text with
+more records or fields than the grid has rows or columns is refused. A write
+pads every row to the sheet's width and refuses a rectangle past
+`MAX_DENSE_CELLS`.
 
 ## Typing
 

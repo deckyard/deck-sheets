@@ -14,7 +14,8 @@ $wb = sheet.putSheet($wb, $done.sheet);
 ```
 
 The sheet name says what an unqualified reference such as `A1` means; a
-qualified one (`'Other Sheet'!A1`) reads that sheet. A leading `=` is
+qualified one (`'Other Sheet'!A1`) reads that sheet, its name compared ignoring
+case. A leading `=` is
 accepted. Cached results in referenced cells are not trusted: a cell holding
 `=A1*2` is followed to `A1`.
 
@@ -54,6 +55,13 @@ Each of these was checked against LibreOffice™ and Gnumeric™, and
 | `E1=0` and `E1=""` | both TRUE | a blank cell takes the type of what it is compared with |
 | `MOD(-7,3)` | 2 | the sign follows the divisor |
 | `COUNT(A1:E1)` | numbers only | a boolean in a cell is not counted; one written in the call is |
+| `SUM(A1:E1)` | numbers only | text and booleans in cells are skipped, `"5"` too; `SUM("5",TRUE)` is 6. The same for the other aggregates and `SUMIF` |
+| `MATCH(5,A1:A9)` | the last value up to 5 | a blank cell is never a match, in `VLOOKUP` and `HLOOKUP` neither |
+| `COUNTIF(r,"a*")` | texts beginning with a | `*`, `?` and `~` work in an equality criterion, in `SEARCH`, and in an exact lookup; not in `FIND` |
+| `ROUND(1.005,2)` | 1.01 | rounding works on 15 significant decimal digits, not on the double |
+| `0.1+0.2&""` | 0.3 | a number becomes text with 15 significant digits |
+| `CEILING(2.5,-2)` | `#NUM!` | a positive number has no negative multiple; `CEILING(-2.5,2)` is -2 |
+| `SQRT(4,9)`, `POWER(2)` | `#VALUE!` | the number of arguments is checked |
 | `COUNTIF(r,">1")` | numbers only | an ordering criterion never matches text or blanks |
 | `0^-1` | `#NUM!` | though `1/0` is `#DIV/0!` |
 | `VLOOKUP(x,A3:E3,1,FALSE)` | often `#N/A` | it searches the first **column**, one cell of a single row |
@@ -82,6 +90,7 @@ A result past the range of a float is `#NUM!`.
 | `MAX_FORMULA_TOKENS` | 512 | tokens in one formula; parsing is quadratic in it | throws |
 | `MAX_RESOLVED_CELLS` | 500 000 | cells one evaluation resolves | `#NUM!` |
 | `MAX_RANGE_CELLS` | 1 000 000 | cells one range covers | `#NUM!` |
+| `MAX_FORMULA_CELLS` | 2 000 000 | cells all ranges and references of one formula cover | `#NUM!` |
 
 The first two are checked before the formula is walked, so a long run of
 prefix operators throws instead of exhausting the interpreter's stack. They
@@ -97,7 +106,7 @@ About 110, besides the arithmetic and comparison operators, `&` and `%`:
   `COUNTA`, `COUNTBLANK`, `MEDIAN`, `SUMSQ`, `STDEV`, `STDEVP`, `VAR`, `VARP`
 - **Rounding and number theory**: `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `INT`,
   `TRUNC`, `CEILING`, `FLOOR`, `ABS`, `SIGN`, `SQRT`, `MOD`, `POWER`,
-  `QUOTIENT`, `GCD`, `LCM`, `EVEN`, `ODD`, `FACT`
+  `QUOTIENT`, `GCD`, `LCM`, `EVEN`, `ODD`, `FACT` (up to 170)
 - **Transcendental**: `EXP`, `LN`, `LOG`, `LOG10`, `PI`, `SQRTPI`, `SIN`,
   `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `DEGREES`, `RADIANS`
 - **Text**: `LEN`, `UPPER`, `LOWER`, `PROPER`, `TRIM`, `LEFT`, `RIGHT`, `MID`,
@@ -121,7 +130,7 @@ An unknown function is `#NAME?`, as is a bare name that is not a call:
 defined names are not resolved.
 
 Array formulas are not computed. A range where one value is wanted
-(`A1:A5*2`, `OR(A1:A5>4)`) is `#VALUE!`, as in both reference applications.
+(`A1:A5*2`, `OR(A1:A5>4)`, `SQRT(A1:A5)`) is `#VALUE!`, as in both reference applications.
 Taking the first cell instead would give answers that look right and are not.
 
 ## Cost

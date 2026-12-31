@@ -124,8 +124,9 @@ $wb = sheet.removeSheet($wb, "Q4");
 ```
 
 `sheetByName`, `hasSheet` and `sheetNames` read it. `addSheet` refuses a
-duplicate name. `putSheet` replaces the sheet of the same name or appends it,
-which completes an edit. `removeSheet` refuses to remove the last sheet,
+duplicate name, `Data` and `DATA` being the same to an application, and so do
+`renameSheet` and the writers. `putSheet` replaces the sheet of exactly the same
+name or appends it, which completes an edit. `removeSheet` refuses to remove the last sheet,
 because neither format allows a workbook with none.
 
 A sheet name is checked when it is set: non-empty, at most 31 characters, none

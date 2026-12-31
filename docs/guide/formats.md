@@ -103,6 +103,8 @@ shared string table and an indexed style sheet.
   which `asTime` takes.
 - **A shared formula** is one expression stored for a range. Every cell of the
   range reads with its own; see [Formulas](formulas.md#shared-formulas).
+- **What Excel would repair is refused.** A text past 32 767 characters or a
+  format code past 255 is an error of kind `"limit"` on write.
 - **Absent cells are not written.** A cell carries its own reference, and the
   reader trusts `r` over position.
 - **Excel's extension attributes** (`x14ac:dyDescent` on nearly every row of a

@@ -156,6 +156,12 @@ workbook in place, which indexing makes free (see above). The formula is then
 evaluated with every reference already a literal. Chain length is bounded by
 `MAX_RESOLVED_CELLS`, not by the interpreter's stack.
 
+What a formula depends on is kept as areas, and only the formula cells the
+sheet stores inside them are listed. A key per covered cell took 15 s and
+440 MB for one range of a million cells. Cells are tracked by a number
+(`cellId`), not by a `Sheet!A1` text, which a sheet name holding `!` would make
+ambiguous.
+
 The walk itself must not copy. Popping with
 `$stack = lists.slice($stack, 0, len($stack) - 1)` copies the list, and
 removing a key by rebuilding the map copies the map, once per cell each,

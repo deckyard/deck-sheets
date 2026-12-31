@@ -49,6 +49,15 @@ Out of scope:
   and the ODF number-style shapes were read off LibreOffice output.
   `General` is normalised to an empty format code, or ODF would write it as
   a literal word.
+- **Rounding works on 15 significant decimal digits.** `ROUND` and its
+  relatives and the number formats round the decimal a double stands for
+  (`decimalOf`), as the applications do, so `1.005` gives `1.01`. A number
+  turned into text by a formula has 15 digits too; `asString`, CSV and the file
+  formats keep the exact spelling.
+- **Where the reference applications differ**, the engine follows the one
+  Excel agrees with: `CEILING` and `FLOOR` refuse a positive number with a
+  negative multiple and take a negative one with a positive multiple, as
+  both do in an XLSX file, and `FLOOR(5,0)` is `#DIV/0!`, as Gnumeric has it.
 - **A byte-level XML walker, and native decoding of leaves.** The readers
   scan the XML as bytes instead of decoding whole documents into a tree,
   which keeps memory proportional to the data. An XLSX row and a shared
@@ -120,14 +129,17 @@ Out of scope:
 The deck throws `Error{kind: "sheets"}` (`ERROR_KIND`) for malformed files,
 bad arguments and format rules (a number-format code over
 `MAX_FORMAT_CODE`).
-A reached cap is kind `"limit"`: `MAX_NESTING`, the sheet-cell cap,
-`MAX_EXPORT_ROWS`, `MAX_FORMULA_TOKENS` and `MAX_FORMULA_DEPTH` at parse
+Two sheets whose names differ in case only are refused by `addSheet`,
+`renameSheet` and the writers, two of exactly one name by the readers as well.
+A reached cap is kind `"limit"`: `MAX_NESTING`, the sheet-cell cap, the
+workbook's totals, `MAX_DENSE_CELLS`, `MAX_EXPORT_ROWS`, `MAX_EXPORT_CELLS`, the
+text and format-code lengths `writeXlsx` allows, `MAX_FORMULA_TOKENS` and `MAX_FORMULA_DEPTH` at parse
 time, the ZIP reader's member and inflated-size caps (including
 `archive`'s own), a Gnumeric gzip member past `compress`'s output cap, and
 a row past the XML decoder's nesting or node cap. The readers' wrappers
 pass the generic kinds (`"limit"`, `"timeout"`, `"closed"`, `"net"`,
 `"cancelled"`) on unchanged. Caps met during evaluation (`MAX_RANGE_CELLS`,
-`MAX_RESOLVED_CELLS`, `MAX_TEXT_RESULT`) stay error values in the cell, as
+`MAX_FORMULA_CELLS`, `MAX_RESOLVED_CELLS`, `MAX_TEXT_RESULT`) stay error values in the cell, as
 an application shows them. Input quoted in a message is cut to 48
 characters. The deck reads no server, so there is no error struct;
 file-system errors from `open` and `save` pass through from `fs`.
@@ -144,18 +156,23 @@ The Reading untrusted files guide documents each case; in short:
   before anything is inflated, and one that lies about a size is not a valid
   container.
 - ODS run-length amplification is clamped per element, and a sheet past
-  one million cells is refused with a pointer to the streaming reader.
+  one million cells is refused with a pointer to the streaming reader. A
+  workbook has totals of its own for cells, styled blanks and text
+  (`MAX_WORKBOOK_CELLS`, `MAX_WORKBOOK_TEXT`).
+- The writers walk stored cells, so a cell at the end of the grid is cheap;
+  results that are a full rectangle are capped (`MAX_DENSE_CELLS`,
+  `MAX_EXPORT_CELLS`) before they are built.
 - Off-grid addresses (past `MAX_ROW` or `MAX_COLUMN`) are dropped.
 - Formulas are bounded in tokens, depth, text growth (`MAX_TEXT_GROWTH`),
-  range size and resolved cells, and shared formulas in the text they expand
+  range size, the cells of all ranges of one formula, and resolved cells, and shared formulas in the text they expand
   to (`MAX_SHARED_TEXT`); number formatting is bounded by
-  `MAX_FORMATTED` and the code length; exports by `MAX_EXPORT_ROWS`.
+  `MAX_FORMATTED` and the code length.
 - `writeCsvSafe` neutralises cells that a spreadsheet application would
   run as a formula.
 
 ## Testing and validation
 
-- One overlay per topic, about 700 tests, all run through
+- One overlay per topic, about 750 tests, all run through
   `src/sheets_test.j`. Fixtures are built in memory: ODS content through a
   document helper, XLSX containers member by member (deliberately not with
   the deck's own writer), so the readers are not tested only against the
@@ -175,8 +192,6 @@ through LibreOffice and Gnumeric.
 
 - `time.Time` ends on 2262-04-11, so a later date in a file reads as its
   serial number.
-- The cell cap (`MAX_SHEET_CELLS`) is per sheet; a workbook has no total, so
-  many sheets under the cap can still fill the memory.
 - PDF export uses the standard fonts, so a character outside WinAnsi is
   refused. Showing it would need an embedded font.
 - A formula's cached result is text. The text `TRUE` is written to XLSX as a
