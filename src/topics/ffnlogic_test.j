@@ -203,3 +203,57 @@ func testLookupsRefuseAMissingArgument() {
     assertFn("MATCH(1)", "#VALUE!");
     assertFn("COUNTIF(A1:E1)", "#VALUE!");
 }
+
+/**
+ * Evaluate against a column with blanks at its end and one of text.
+ *
+ * @param source {string} the formula
+ * @param want {string} the expected rendering
+ */
+func assertLookup(source as string, want as string) {
+    def wb as Workbook init addSheet(
+        newWorkbook(),
+        sheetOf(
+            "S",
+            [
+                [integer(1), text("5"), boolean(true), date(time.fromIso("2026-10-02T00:00:00Z"))],
+                [integer(3), text("abc"), boolean(false)],
+                [integer(5), text("a*")],
+                [empty(), text("apple")],
+                [empty(), text("a~b")]
+            ]));
+    testing.assertEqual(asString(evaluate($wb, "S", $source)), $want);
+}
+
+func testALookupSkipsBlankCells() {
+    assertLookup("MATCH(5,A1:A5)", "3");
+    assertLookup("MATCH(9,A1:A5,1)", "3");
+    assertLookup("MATCH(-1,A1:A5,-1)", "3");
+    assertLookup("MATCH(0,A1:A5,0)", "#N/A");
+    assertLookup("VLOOKUP(0,A1:B5,2,FALSE)", "#N/A");
+    assertLookup("VLOOKUP(\"\",A1:B5,2,FALSE)", "#N/A");
+    assertLookup("HLOOKUP(0,A4:B5,2,FALSE)", "#N/A");
+    assertLookup("VLOOKUP(3,A1:B5,2,FALSE)", "abc");
+}
+
+func testWildcardsInCriteriaAndLookups() {
+    assertLookup("COUNTIF(B1:B5,\"a*\")", "4");
+    assertLookup("COUNTIF(B1:B5,\"A??\")", "2");
+    assertLookup("COUNTIF(B1:B5,\"a~*\")", "1");
+    assertLookup("COUNTIF(B1:B5,\"a~~b\")", "1");
+    assertLookup("COUNTIF(B1:B5,\"<>a*\")", "1");
+    assertLookup("COUNTIF(A1:B5,\"*\")", "5");
+    assertLookup("SUMIF(B1:B5,\"a*\",A1:A5)", "8");
+    assertLookup("MATCH(\"*pl*\",B1:B5,0)", "4");
+    assertLookup("VLOOKUP(\"?b?\",B1:B5,1,FALSE)", "abc");
+    # A dot is a dot, not any character.
+    assertLookup("COUNTIF(B1:B5,\"a.*\")", "0");
+    testing.assertEqual(wildcardPattern(strings.replicate("*", MAX_WILDCARD_TEXT + 1)), "");
+}
+
+func testACriterionKeepsItsType() {
+    assertLookup("COUNTIF(C1:C5,TRUE)", "1");
+    assertLookup("COUNTIF(C1:C5,FALSE)", "1");
+    assertLookup("COUNTIF(D1:D5,DATE(2026,10,2))", "1");
+    assertLookup("COUNTIF(A1:A5,A2)", "1");
+}

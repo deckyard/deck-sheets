@@ -239,7 +239,7 @@ export func patchXlsxCells(
  * @param changes {map of string to CellPatch} the cells to set, by A1 reference
  * @return {list of CellChange} one per cell, sorted by row then column
  * @throws {Error} kind "sheets" when a reference is malformed, two name the
- *   same cell, or a format code is too long
+ *   same cell, or a format code is too long or holds a character XML cannot
  */
 func plannedChanges(changes as map of string to CellPatch) {
     def byPosition as map of string to CellChange init {};
@@ -257,6 +257,7 @@ func plannedChanges(changes as map of string to CellPatch) {
                 " characters long, past the " + convert.toString(MAX_FORMAT_CODE) +
                 " a format code may have");
         }
+        checkXmlText($code);
         $byPosition[$slot] = CellChange{
             at: $at,
             ref: cellRef($at),

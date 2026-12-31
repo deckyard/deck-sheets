@@ -87,7 +87,7 @@ export func toOpenFormula(source as string) as string {
  */
 func tokenizeOpenFormula(chars as list of string) {
     def out as list of Piece init [];
-    def plain as string init "";
+    def plain as list of string init [];
     def inArray as bool init false;
     def i as int init 0;
     while ($i < len($chars)) {
@@ -97,21 +97,21 @@ func tokenizeOpenFormula(chars as list of string) {
         } elseif ($ch == "|" and $inArray) {
             # An inline array's rows are separated by `|` here, by `;` in A1.
             $ch = ";";
-            $plain = $plain + $ch;
+            $plain[] = $ch;
             $i = $i + 1;
             continue;
         }
         if ($ch != "\"" and $ch != "[" and $ch != ";") {
-            $plain = $plain + $ch;
+            $plain[] = $ch;
             $i = $i + 1;
             continue;
         }
         # The accumulated text is appended into the local list here rather than
         # through a helper taking the list: handing a growing list to a
         # function copies it every call. See emit.j for the same lesson.
-        if ($plain != "") {
-            $out[] = Piece.Other{body: $plain};
-            $plain = "";
+        if (len($plain) > 0) {
+            $out[] = Piece.Other{body: strings.join($plain, "")};
+            $plain = [];
         }
         if ($ch == "\"") {
             def closed as int init closingQuoteAt($chars, $i);
@@ -131,8 +131,8 @@ func tokenizeOpenFormula(chars as list of string) {
             $i = $i + 1;
         }
     }
-    if ($plain != "") {
-        $out[] = Piece.Other{body: $plain};
+    if (len($plain) > 0) {
+        $out[] = Piece.Other{body: strings.join($plain, "")};
     }
     return $out;
 }
@@ -150,9 +150,10 @@ func tokenizeOpenFormula(chars as list of string) {
  */
 func tokenizeA1(chars as list of string) {
     def out as list of Piece init [];
-    def plain as string init "";
+    def plain as list of string init [];
     def inArray as bool init false;
     def hasColon as bool init charIndexFrom($chars, ":", 0) >= 0;
+    def ends as list of int init qualifierEnds($chars);
     def i as int init 0;
     while ($i < len($chars)) {
         def ch as string init $chars[$i];
@@ -163,19 +164,19 @@ func tokenizeA1(chars as list of string) {
             $ch = "|";
         }
         if ($ch != "\"" and $ch != ",") {
-            $span = referenceSpanAt($chars, $i);
+            $span = referenceSpan($chars, $i, $ends);
             if ($span == 0 and $hasColon) {
-                $span = wholeRangeSpanAt($chars, $i);
+                $span = wholeRangeSpanAt($chars, $i, $ends);
             }
             if ($span == 0) {
-                $plain = $plain + $ch;
+                $plain[] = $ch;
                 $i = $i + 1;
                 continue;
             }
         }
-        if ($plain != "") {
-            $out[] = Piece.Other{body: $plain};
-            $plain = "";
+        if (len($plain) > 0) {
+            $out[] = Piece.Other{body: strings.join($plain, "")};
+            $plain = [];
         }
         if ($span > 0) {
             $out[] = Piece.Ref{body: joinChars($chars, $i, $i + $span)};
@@ -189,8 +190,8 @@ func tokenizeA1(chars as list of string) {
             $i = $i + 1;
         }
     }
-    if ($plain != "") {
-        $out[] = Piece.Other{body: $plain};
+    if (len($plain) > 0) {
+        $out[] = Piece.Other{body: strings.join($plain, "")};
     }
     return $out;
 }
@@ -285,11 +286,23 @@ func unquoteBody(chars as list of string, open as int, close as int) {
  * @return {int} the reference's length, or 0 when there is none here
  */
 func referenceSpanAt(chars as list of string, at as int) {
+    return referenceSpan($chars, $at, []);
+}
+
+/**
+ * `referenceSpanAt` with the quoted sheet names already looked up.
+ *
+ * @param chars {list of string} the characters
+ * @param at {int} the index to test
+ * @param ends {list of int} what `qualifierEnds` gives, or `[]` to scan
+ * @return {int} the reference's length, or 0 when there is none here
+ */
+func referenceSpan(chars as list of string, at as int, ends as list of int) {
     if ($at > 0 and isNameByte($chars[$at - 1])) {
         # Mid-identifier: this is part of a name that started earlier.
         return 0;
     }
-    def first as int init cellPartSpan($chars, $at);
+    def first as int init cellPartSpan($chars, $at, $ends);
     if ($first == 0) {
         return 0;
     }
@@ -298,7 +311,7 @@ func referenceSpanAt(chars as list of string, at as int) {
     # "[.A1:.A5]", and tokenising it as two references would produce
     # "[.A1]:[.A5]", which neither application reads as a range.
     if ($end < len($chars) and $chars[$end] == ":") {
-        def second as int init cellPartSpan($chars, $end + 1);
+        def second as int init cellPartSpan($chars, $end + 1, $ends);
         if ($second > 0 and not followedByName($chars, $end + 1 + $second)) {
             return $end + 1 + $second - $at;
         }
@@ -317,15 +330,16 @@ func referenceSpanAt(chars as list of string, at as int) {
  *
  * @param chars {list of string} the characters
  * @param at {int} the index to test
+ * @param ends {list of int} what `qualifierEnds` gives, or `[]` to scan
  * @return {int} the range's length, or 0 when there is none here
  */
-func wholeRangeSpanAt(chars as list of string, at as int) {
+func wholeRangeSpanAt(chars as list of string, at as int, ends as list of int) {
     if ($at > 0 and
         (isNameByte($chars[$at - 1]) or $chars[$at - 1] == ":" or
         $chars[$at - 1] == "$")) {
         return 0;
     }
-    def from as int init sheetQualifierEnd($chars, $at);
+    def from as int init sheetQualifierEnd($chars, $at, $ends);
     def columns as int init axisSpan($chars, $from, true);
     def rows as int init axisSpan($chars, $from, false);
     def first as int init math.max($columns, $rows);
@@ -393,11 +407,12 @@ func followedByName(chars as list of string, at as int) {
  *
  * @param chars {list of string} the characters
  * @param at {int} the index to test
+ * @param ends {list of int} what `qualifierEnds` gives, or `[]` to scan
  * @return {int} the length, or 0 when no reference half starts here
  */
-func cellPartSpan(chars as list of string, at as int) {
+func cellPartSpan(chars as list of string, at as int, ends as list of int) {
     def i as int init $at;
-    def sheetEnd as int init sheetQualifierEnd($chars, $at);
+    def sheetEnd as int init sheetQualifierEnd($chars, $at, $ends);
     if ($sheetEnd > $at) {
         $i = $sheetEnd;
     }
@@ -434,10 +449,14 @@ func cellPartSpan(chars as list of string, at as int) {
  *
  * @param chars {list of string} the characters
  * @param at {int} the index to test
+ * @param ends {list of int} what `qualifierEnds` gives, or `[]` to scan
  * @return {int} the index just past the `!`, or `at` when there is no qualifier
  */
-func sheetQualifierEnd(chars as list of string, at as int) {
+func sheetQualifierEnd(chars as list of string, at as int, ends as list of int) {
     if ($at < len($chars) and $chars[$at] == "'") {
+        if (len($ends) > 0) {
+            return $ends[$at];
+        }
         return quotedQualifierEnd($chars, $at);
     }
     def i as int init $at;
@@ -481,6 +500,42 @@ func quotedQualifierEnd(chars as list of string, at as int) {
         return $at;
     }
     return $at;
+}
+
+/**
+ * `quotedQualifierEnd` for every quote of a formula, in one pass.
+ *
+ * From the last quote to the first: a doubled quote continues the name, so
+ * its answer is the one already known for the second of the two.
+ *
+ * @param chars {list of string} the characters
+ * @return {list of int} per index what `quotedQualifierEnd` gives there, `[]`
+ *   when the formula holds no quote
+ */
+func qualifierEnds(chars as list of string) {
+    if (charIndexFrom($chars, "'", 0) < 0) {
+        return [];
+    }
+    def ends as list of int init [];
+    for (def i in 0..len($chars)) {
+        $ends[] = $i;
+    }
+    def next as int init -1;
+    for (def back in 1..(len($chars) + 1)) {
+        def i as int init len($chars) - $back;
+        if ($chars[$i] != "'") {
+            continue;
+        }
+        if ($next >= 0 and $next + 1 < len($chars)) {
+            if ($chars[$next + 1] == "!") {
+                $ends[$i] = $next + 2;
+            } elseif ($chars[$next + 1] == "'" and $ends[$next + 1] > $next + 1) {
+                $ends[$i] = $ends[$next + 1];
+            }
+        }
+        $next = $i;
+    }
+    return $ends;
 }
 
 /**
@@ -546,8 +601,9 @@ func bracketReference(body as string) {
  */
 func rangeColonAt(body as string) {
     def inQuote as bool init false;
-    for (def i in 0..len($body)) {
-        def ch as string init $body[$i..$i + 1];
+    def chars as list of string init strings.chars($body);
+    for (def i in 0..len($chars)) {
+        def ch as string init $chars[$i];
         if ($ch == "'") {
             $inQuote = not $inQuote;
         } elseif ($ch == ":" and not $inQuote) {

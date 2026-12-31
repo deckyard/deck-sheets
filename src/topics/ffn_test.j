@@ -177,3 +177,127 @@ func testAResultPastTheFloatRangeIsANumError() {
         testing.assertEqual(asString(evaluate($wb, "S", $source)), "#NUM!");
     }
 }
+
+func testRoundingWorksOnTheDecimalDigits() {
+    assertFn("ROUND(1.005,2)", "1.01");
+    assertFn("ROUND(-1.005,2)", "-1.01");
+    assertFn("ROUND(2.675,2)", "2.68");
+    assertFn("ROUND(1250,-2)", "1300");
+    assertFn("ROUND(4,-1)", "0");
+    assertFn("ROUND(4,-30)", "0");
+    assertFn("ROUNDUP(4,-2)", "100");
+    assertFn("ROUNDUP(0.07,2)", "0.07");
+    assertFn("ROUNDUP(0.0701,2)", "0.08");
+    assertFn("ROUNDDOWN(1.15,2)", "1.15");
+    assertFn("ROUNDDOWN(-1.159,2)", "-1.15");
+    assertFn("TRUNC(2.789,1)", "2.7");
+    assertFn("TRUNC(-2.7)", "-2");
+    assertFn("FLOOR(0.3,0.1)", "0.3");
+    assertFn("CEILING(0.3,0.1)", "0.3");
+    assertFn("CEILING(-2.5,2)", "-2");
+    assertFn("CEILING(-2.5,-2)", "-4");
+    assertFn("CEILING(2.5,-2)", "#NUM!");
+    assertFn("FLOOR(2.5,-2)", "#NUM!");
+    assertFn("CEILING(5,0)", "0");
+    assertFn("FLOOR(5,0)", "#DIV/0!");
+    assertFn("FLOOR(0,0)", "0");
+    assertFn("INT(-0.5)", "-1");
+}
+
+func testRoundingALargeNumberKeepsIt() {
+    assertFn("INT(1E+19)", "1e+19");
+    assertFn("TRUNC(-1E+19)", "-1e+19");
+    assertFn("ROUND(1E+300,2)", "1e+300");
+    assertFn("ROUND(1234567890.5,10)=1234567890.5", "TRUE");
+    # More digits than the 15 worked with, but still a fraction to drop.
+    assertFn("INT(123456789012345.75)=123456789012345", "TRUE");
+    assertFn("ROUND(123456789012345.75,0)=123456789012346", "TRUE");
+    assertFn("ROUNDUP(-123456789012345.25,0)=-123456789012346", "TRUE");
+    assertFn("EVEN(1E+19)", "1e+19");
+}
+
+func testAnAggregateTakesOnlyNumbersFromCells() {
+    def wb as Workbook init addSheet(
+        newWorkbook(),
+        sheetOf(
+            "S",
+            [
+                [integer(1), text("5"), boolean(true), text("abc")],
+                [
+                    formula("2+2", ""),
+                    formula("\"7\"", ""),
+                    date(time.fromIso("1900-01-09T00:00:00Z"))
+                ]
+            ]));
+    def cases as map of string to string init {
+        "SUM(A1:D1)": "1",
+        "SUM(B1:B2)": "0",
+        "SUM(B1,C1)": "0",
+        "AVERAGE(A1:C1)": "1",
+        "MAX(A1:D1)": "1",
+        "MIN(A1:C1)": "1",
+        "PRODUCT(A2:B2)": "4",
+        "SUM(A2:C2)": "13",
+        "SUMIF(A1:D1,\"<>x\")": "1",
+        # Written in the call, they are converted.
+        "SUM(\"5\",TRUE)": "6"
+    };
+    for (def source in $cases) {
+        testing.assertEqual(asString(evaluate($wb, "S", $source)), $cases[$source]);
+    }
+}
+
+func testAWrongNumberOfArgumentsIsAnError() {
+    for (def source in [
+        "SQRT(4,9)",
+        "POWER(2)",
+        "MOD(5)",
+        "PI(1)",
+        "MID(\"abc\",1)",
+        "DATE(2020,1)",
+        "IF(TRUE,1,2,3)",
+        "SQRT()",
+        "GCD()"
+    ]) {
+        assertFn($source, "#VALUE!");
+    }
+    assertFn("NOSUCH(1/0)", "#NAME?");
+    assertFn("SUM()", "0");
+}
+
+func testARangeIsNoSingleValue() {
+    for (def source in ["SQRT(A1:C1)", "ROUND(A1:B1)", "LEFT(A1:B1,1)", "YEAR(A1:B1)"]) {
+        assertFn($source, "#VALUE!");
+    }
+    # One cell is one value.
+    assertFn("SQRT(A1:A1)", "2");
+    assertFn("CONCAT(A1:B1)", "42");
+}
+
+func testANumericArgumentHasToBeANumber() {
+    for (def source in [
+        "ROUND(1.5,\"x\")",
+        "DATE(2020,\"x\",1)",
+        "EDATE(\"2020-01-31\",\"x\")",
+        "WEEKDAY(1,\"x\")",
+        "GCD(4,\"x\")"
+    ]) {
+        assertFn($source, "#VALUE!");
+    }
+}
+
+func testGcdAndLcmTakeEveryArgument() {
+    assertFn("GCD(12,18,8)", "2");
+    assertFn("LCM(2,3,5)", "30");
+    assertFn("GCD(A3:C3,6)", "1");
+    assertFn("GCD(24)", "24");
+}
+
+func testFactorialsReach170() {
+    assertFn("FACT(20)=2432902008176640000", "TRUE");
+    assertFn("FACT(21)", "5.109094217170944e+19");
+    assertFn("FACT(170)>7E+306", "TRUE");
+    assertFn("FACT(171)", "#NUM!");
+    assertFn("FACT(-1)", "#NUM!");
+    assertFn("FACT(0)", "1");
+}

@@ -358,36 +358,146 @@ func fnCountBlank(args as list of Expr, book as Workbook, scope as Scope) {
 }
 
 /**
- * Whether a value satisfies a criterion.
+ * A criterion, read once for all the cells it is tested against.
+ *
+ * @field symbol {string} the comparison, `"="` when the criterion names none
+ * @field wanted {Value} what a cell is compared with
+ * @field pattern {string} the regular expression of a text with wildcards,
+ *   else `""`
+ */
+def struct Criterion {
+    symbol as string,
+    wanted as Value,
+    pattern as string
+};
+
+/**
+ * Read a criterion.
  *
  * A bare value means equality; a string starting with a comparison operator
- * means that comparison (`">10"`, `"<>x"`), parsed out of the text.
+ * means that comparison (`">10"`, `"<>x"`), parsed out of the text. An
+ * equality with text may hold wildcards, see `wildcardPattern`.
+ *
+ * @param given {Value} the criterion as the call gives it
+ * @return {Criterion} the comparison and its value
+ */
+func criterionOf(given as Value) {
+    def kind as string init kindOf($given);
+    if ($kind != "text" and $kind != "empty") {
+        return Criterion{symbol: "=", wanted: $given, pattern: ""};
+    }
+    def text as string init asString($given);
+    def symbol as string init criterionOperator($text);
+    def wanted as Value init criterionValue($text[len($symbol)..len($text)]);
+    if ($symbol == "") {
+        $symbol = "=";
+    }
+    def pattern as string init "";
+    if ($symbol == "=" or $symbol == "<>") {
+        $pattern = wholePattern($wanted);
+    }
+    return Criterion{symbol: $symbol, wanted: $wanted, pattern: $pattern};
+}
+
+/**
+ * Whether a value satisfies a criterion.
  *
  * @param candidate {Value} the value to test
- * @param criterion {Value} the criterion
+ * @param rule {Criterion} the criterion
  * @return {bool} whether it matches
  */
-func matchesCriterion(candidate as Value, criterion as Value) {
-    def text as string init asString($criterion);
-    def symbol as string init criterionOperator($text);
-    def rest as string init $text[len($symbol)..len($text)];
-    def wanted as Value init criterionValue($rest);
-    if ($symbol == "" or $symbol == "=") {
-        return criterionEqual($candidate, $wanted);
+func matchesCriterion(candidate as Value, rule as Criterion) {
+    if ($rule.symbol == "=") {
+        return criterionEqual($candidate, $rule);
     }
-    if ($symbol == "<>") {
-        return not criterionEqual($candidate, $wanted);
+    if ($rule.symbol == "<>") {
+        return not criterionEqual($candidate, $rule);
     }
     # An ordering criterion compares only within one class: `">1"` counts
     # numbers above 1 and skips text and blanks entirely, while `">a"` counts
     # text. Both reference applications agree, and a type-blind comparison
     # here over-counted by including every text cell.
-    if (not sameCriterionClass($candidate, $wanted)) {
+    if (not sameCriterionClass($candidate, $rule.wanted)) {
         return false;
     }
-    def outcome as Value init compareValues($symbol, $candidate, $wanted);
+    def outcome as Value init compareValues($rule.symbol, $candidate, $rule.wanted);
     match ($outcome) {
         when Bool(b) { return $b.flag; }
+        else { return false; }
+    }
+}
+
+/**
+ * The longest text whose wildcards are read, the length an application allows
+ * a criterion. In a longer one `*`, `?` and `~` stand for themselves.
+ */
+def const MAX_WILDCARD_TEXT as int init 255;
+
+/**
+ * The regular expression of a text with wildcards.
+ *
+ * `*` is any run of characters, `?` any one, and `~` makes the wildcard or the
+ * `~` after it literal.
+ *
+ * @param text {string} the text as the formula gives it
+ * @return {string} the expression, not anchored, or `""` when the text holds
+ *   none of the three
+ */
+func wildcardPattern(text as string) {
+    if (len($text) > MAX_WILDCARD_TEXT or not regex.matches('[*?~]', $text)) {
+        return "";
+    }
+    def out as list of string init [];
+    def chars as list of string init strings.chars($text);
+    def i as int init 0;
+    while ($i < len($chars)) {
+        def ch as string init $chars[$i];
+        if ($ch == "~" and $i + 1 < len($chars) and
+            strings.contains("*?~", $chars[$i + 1])) {
+            $i = $i + 1;
+            $out[] = regex.escape($chars[$i]);
+        } elseif ($ch == "*") {
+            $out[] = ".*";
+        } elseif ($ch == "?") {
+            $out[] = ".";
+        } else {
+            $out[] = regex.escape($ch);
+        }
+        $i = $i + 1;
+    }
+    return strings.join($out, "");
+}
+
+/**
+ * The expression a whole text has to match, for a value with wildcards.
+ *
+ * @param wanted {Value} the value looked for
+ * @return {string} the expression, or `""` when the value is no text or has no
+ *   wildcard
+ */
+func wholePattern(wanted as Value) {
+    match ($wanted) {
+        when Text(t) {
+            def pattern as string init wildcardPattern($t.body);
+            if ($pattern == "") {
+                return "";
+            }
+            return "(?is)^" + $pattern + "$";
+        }
+        else { return ""; }
+    }
+}
+
+/**
+ * Whether a value is text that matches an expression.
+ *
+ * @param candidate {Value} the value
+ * @param pattern {string} what `wholePattern` gives
+ * @return {bool} whether it does
+ */
+func textMatches(candidate as Value, pattern as string) {
+    match ($candidate) {
+        when Text(t) { return regex.matches($pattern, $t.body); }
         else { return false; }
     }
 }
@@ -400,12 +510,15 @@ func matchesCriterion(candidate as Value, criterion as Value) {
  * skips blanks even though `A1=0` is TRUE for a blank `A1`.
  *
  * @param candidate {Value} the cell being tested
- * @param wanted {Value} the criterion's value
+ * @param rule {Criterion} the criterion
  * @return {bool} true when they are equal under criterion rules
  */
-func criterionEqual(candidate as Value, wanted as Value) {
+func criterionEqual(candidate as Value, rule as Criterion) {
+    if ($rule.pattern != "") {
+        return textMatches($candidate, $rule.pattern);
+    }
     def blankWanted as bool init false;
-    match ($wanted) {
+    match ($rule.wanted) {
         when Text(t) { $blankWanted = $t.body == ""; }
         when Empty { $blankWanted = true; }
         else { $blankWanted = false; }
@@ -418,7 +531,7 @@ func criterionEqual(candidate as Value, wanted as Value) {
     if ($blankWanted or $blankCandidate) {
         return $blankWanted and $blankCandidate;
     }
-    return compareOrder($candidate, $wanted) == 0;
+    return compareOrder($candidate, $rule.wanted) == 0;
 }
 
 /**
@@ -499,26 +612,20 @@ func fnSumIf(args as list of Expr, book as Workbook, scope as Scope) {
     if (len($args) > 2) {
         $totalled = flattenOne($args[2], $book, $scope);
     }
+    def rule as Criterion init criterionOf($criterion);
     def total as float init 0.0;
     for (def i in 0..len($tested)) {
-        if (not matchesCriterion($tested[$i], $criterion)) {
+        if (not matchesCriterion($tested[$i], $rule)) {
             continue;
         }
         if ($i >= len($totalled)) {
             continue;
         }
-        def amount as float init 0.0;
-        def ok as bool init true;
-        try {
-            $amount = asNumber($totalled[$i]);
-        } catch (e) {
-            $ok = false;
-        }
-        if (not $ok) {
+        if (not isCellNumber($totalled[$i])) {
             continue;
         }
         try {
-            $total = $total + $amount;
+            $total = $total + asNumber($totalled[$i]);
         } catch (e) {
             return Value.Err{code: ERR_NUM};
         }
@@ -542,9 +649,10 @@ func fnCountIf(args as list of Expr, book as Workbook, scope as Scope) {
     if (isErrorValue($criterion)) {
         return $criterion;
     }
+    def rule as Criterion init criterionOf($criterion);
     def total as int init 0;
     for (def v in flattenOne($args[0], $book, $scope)) {
-        if (matchesCriterion($v, $criterion)) {
+        if (matchesCriterion($v, $rule)) {
             $total = $total + 1;
         }
     }
@@ -618,6 +726,26 @@ func blockAt(block as Block, row as int, col as int) {
 }
 
 /**
+ * Whether a cell is the one an exact lookup wants.
+ *
+ * A blank cell never is, although `=` finds it equal to 0 and to `""`.
+ *
+ * @param candidate {Value} the cell
+ * @param needle {Value} the value looked for
+ * @param pattern {string} what `wholePattern` gives for it
+ * @return {bool} whether they match
+ */
+func isLookedFor(candidate as Value, needle as Value, pattern as string) {
+    if (isEmpty($candidate)) {
+        return false;
+    }
+    if ($pattern != "") {
+        return textMatches($candidate, $pattern);
+    }
+    return compareOrder($candidate, $needle) == 0;
+}
+
+/**
  * Look a value up in the first column of a table and read across.
  *
  * Exact match only: the approximate form needs a sorted table, and a wrong
@@ -645,8 +773,9 @@ func fnVlookup(args as list of Expr, book as Workbook, scope as Scope) {
     if ($column > $table.cols) {
         return Value.Err{code: ERR_REF};
     }
+    def pattern as string init wholePattern($needle);
     for (def r in 0..$table.rows) {
-        if (compareOrder(blockAt($table, $r, 0), $needle) == 0) {
+        if (isLookedFor(blockAt($table, $r, 0), $needle, $pattern)) {
             return blockAt($table, $r, $column - 1);
         }
     }
@@ -677,8 +806,9 @@ func fnHlookup(args as list of Expr, book as Workbook, scope as Scope) {
     if ($row > $table.rows) {
         return Value.Err{code: ERR_REF};
     }
+    def pattern as string init wholePattern($needle);
     for (def c in 0..$table.cols) {
-        if (compareOrder(blockAt($table, 0, $c), $needle) == 0) {
+        if (isLookedFor(blockAt($table, 0, $c), $needle, $pattern)) {
             return blockAt($table, $row - 1, $c);
         }
     }
@@ -748,8 +878,9 @@ func fnMatch(args as list of Expr, book as Workbook, scope as Scope) {
         $how = numberOrZeroInt($given);
     }
     if ($how == 0) {
+        def pattern as string init wholePattern($needle);
         for (def i in 0..len($haystack)) {
-            if (compareOrder($haystack[$i], $needle) == 0) {
+            if (isLookedFor($haystack[$i], $needle, $pattern)) {
                 return Value.Number{amount: convert.toFloat($i + 1)};
             }
         }
@@ -765,7 +896,8 @@ func fnMatch(args as list of Expr, book as Workbook, scope as Scope) {
  * no greater than the target; type -1 wants descending data and answers the
  * last position holding a value no less than it. Taking the last is what
  * makes a target past the end of the data answer with the end of the data
- * instead of `#N/A`, as both reference applications do.
+ * instead of `#N/A`, as both reference applications do. A blank cell is no
+ * value and never the answer.
  *
  * @param haystack {list of Value} the values, in the order the type assumes
  * @param needle {Value} the value being looked for
@@ -775,6 +907,9 @@ func fnMatch(args as list of Expr, book as Workbook, scope as Scope) {
 func orderedMatch(haystack as list of Value, needle as Value, how as int) {
     def found as int init 0;
     for (def i in 0..len($haystack)) {
+        if (isEmpty($haystack[$i])) {
+            continue;
+        }
         def order as int init compareOrder($haystack[$i], $needle);
         def fits as bool init $order >= 0;
         if ($how == 1) {

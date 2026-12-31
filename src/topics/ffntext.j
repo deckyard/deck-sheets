@@ -42,6 +42,22 @@ func applyTextFunction(name as string, flat as list of Value) {
 }
 
 /**
+ * A value as the text a formula makes of it.
+ *
+ * `asString` with a number cut to `SIGNIFICANT_DIGITS`, so `0.1+0.2&""` is
+ * `0.3`.
+ *
+ * @param v {Value} the value
+ * @return {string} the text
+ */
+func formulaText(v as Value) {
+    match ($v) {
+        when Number(n) { return numberText(tidied($n.amount)); }
+        else { return asString($v); }
+    }
+}
+
+/**
  * Join every argument's text.
  *
  * @param flat {list of Value} the flattened arguments
@@ -50,7 +66,7 @@ func applyTextFunction(name as string, flat as list of Value) {
 func fnConcat(flat as list of Value) {
     def parts as list of string init [];
     for (def v in $flat) {
-        $parts[] = asString($v);
+        $parts[] = formulaText($v);
     }
     return grownText(strings.join($parts, ""));
 }
@@ -65,7 +81,7 @@ func textLength(flat as list of Value) {
     if (len($flat) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
-    return Value.Number{amount: convert.toFloat(len(asString($flat[0])))};
+    return Value.Number{amount: convert.toFloat(len(formulaText($flat[0])))};
 }
 
 /**
@@ -79,7 +95,7 @@ func mappedText(flat as list of Value, how as string) {
     if (len($flat) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
-    def body as string init asString($flat[0]);
+    def body as string init formulaText($flat[0]);
     match ($how) {
         when "upper" { return Value.Text{body: strings.upper($body)}; }
         when "lower" { return Value.Text{body: strings.lower($body)}; }
@@ -137,7 +153,7 @@ func fnLeft(flat as list of Value) {
     if (len($flat) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
-    def chars as list of string init strings.chars(asString($flat[0]));
+    def chars as list of string init strings.chars(formulaText($flat[0]));
     def want as int init countArg($flat, 1, 1);
     if ($want < 0) {
         return Value.Err{code: ERR_VALUE};
@@ -158,7 +174,7 @@ func fnRight(flat as list of Value) {
     if (len($flat) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
-    def chars as list of string init strings.chars(asString($flat[0]));
+    def chars as list of string init strings.chars(formulaText($flat[0]));
     def want as int init countArg($flat, 1, 1);
     if ($want < 0) {
         return Value.Err{code: ERR_VALUE};
@@ -179,7 +195,7 @@ func fnMid(flat as list of Value) {
     if (len($flat) < 3) {
         return Value.Err{code: ERR_VALUE};
     }
-    def chars as list of string init strings.chars(asString($flat[0]));
+    def chars as list of string init strings.chars(formulaText($flat[0]));
     def start as int init countArg($flat, 1, 1);
     def want as int init countArg($flat, 2, 0);
     if ($start < 1 or $want < 0) {
@@ -222,6 +238,24 @@ func countArg(flat as list of Value, at as int, fallback as int) {
 }
 
 /**
+ * Whether every argument from one on reads as a number.
+ *
+ * @param flat {list of Value} the arguments
+ * @param from {int} the first one to look at
+ * @return {bool} whether they all do
+ */
+func numbersFrom(flat as list of Value, from as int) {
+    try {
+        for (def i in $from..len($flat)) {
+            asNumber($flat[$i]);
+        }
+    } catch (e) {
+        return false;
+    }
+    return true;
+}
+
+/**
  * A number as an int, held within a billion of zero.
  *
  * Past any length, position or year a formula can use, so the clamp changes
@@ -237,7 +271,8 @@ func truncated(amount as float) {
 /**
  * Where one piece of text sits inside another, one-based.
  *
- * `FIND` is case-sensitive and `SEARCH` is not; nothing else differs.
+ * `FIND` is case-sensitive and takes its text literally; `SEARCH` ignores
+ * case and reads wildcards, see `wildcardPattern`.
  *
  * @param flat {list of Value} the flattened arguments
  * @param caseSensitive {bool} whether case matters
@@ -247,8 +282,8 @@ func fnFind(flat as list of Value, caseSensitive as bool) {
     if (len($flat) < 2) {
         return Value.Err{code: ERR_VALUE};
     }
-    def needle as string init asString($flat[0]);
-    def haystack as string init asString($flat[1]);
+    def needle as string init formulaText($flat[0]);
+    def haystack as string init formulaText($flat[1]);
     if (not $caseSensitive) {
         $needle = strings.lower($needle);
         $haystack = strings.lower($haystack);
@@ -262,7 +297,16 @@ func fnFind(flat as list of Value, caseSensitive as bool) {
         return Value.Err{code: ERR_VALUE};
     }
     def tail as string init strings.join($chars[($from - 1)..len($chars)], "");
-    def found as int init strings.indexOf($tail, $needle);
+    def found as int init -1;
+    def pattern as string init "";
+    if (not $caseSensitive) {
+        $pattern = wildcardPattern($needle);
+    }
+    if ($pattern == "") {
+        $found = strings.indexOf($tail, $needle);
+    } else {
+        $found = regex.find("(?is)" + $pattern, $tail).start;
+    }
     if ($found < 0) {
         return Value.Err{code: ERR_VALUE};
     }
@@ -279,9 +323,9 @@ func fnSubstitute(flat as list of Value) {
     if (len($flat) < 3) {
         return Value.Err{code: ERR_VALUE};
     }
-    def body as string init asString($flat[0]);
-    def needle as string init asString($flat[1]);
-    def replacement as string init asString($flat[2]);
+    def body as string init formulaText($flat[0]);
+    def needle as string init formulaText($flat[1]);
+    def replacement as string init formulaText($flat[2]);
     # Replacing an empty string would match everywhere; a spreadsheet hands
     # the text back untouched instead.
     if ($needle == "") {
@@ -338,6 +382,9 @@ func fnWeekday(flat as list of Value) {
     }
     def kind as int init 1;
     if (len($flat) > 1) {
+        if (not numbersFrom($flat, 1)) {
+            return Value.Err{code: ERR_VALUE};
+        }
         $kind = countArg($flat, 1, 1);
     }
     # `time.weekday` runs from Monday as 1 to Sunday as 7; counted from Sunday
@@ -369,7 +416,7 @@ func fnReplace(flat as list of Value) {
     if (len($flat) < 4) {
         return Value.Err{code: ERR_VALUE};
     }
-    def chars as list of string init strings.chars(asString($flat[0]));
+    def chars as list of string init strings.chars(formulaText($flat[0]));
     def start as int init countArg($flat, 1, 1);
     def want as int init countArg($flat, 2, 0);
     if ($start < 1 or $want < 0) {
@@ -383,8 +430,12 @@ func fnReplace(flat as list of Value) {
     if ($stop > len($chars)) {
         $stop = len($chars);
     }
+    def replacement as string init formulaText($flat[3]);
+    if (len($chars) - ($stop - $from) + len($replacement) > MAX_TEXT_RESULT) {
+        return Value.Err{code: ERR_VALUE};
+    }
     return Value.Text{
-        body: strings.join($chars[0..$from], "") + asString($flat[3]) +
+        body: strings.join($chars[0..$from], "") + $replacement +
             strings.join($chars[$stop..len($chars)], "")
     };
 }
@@ -402,7 +453,7 @@ func fnRept(flat as list of Value) {
     if (len($flat) < 2) {
         return Value.Err{code: ERR_VALUE};
     }
-    def body as string init asString($flat[0]);
+    def body as string init formulaText($flat[0]);
     def times as int init countArg($flat, 1, 0);
     if ($times < 0) {
         return Value.Err{code: ERR_VALUE};
@@ -419,8 +470,8 @@ func fnRept(flat as list of Value) {
 /**
  * The longest text a cell can hold, and so the longest `REPT` will build.
  *
- * Both formats cap a cell at this length. `REPT` and `SUBSTITUTE` are
- * bounded here because their result size is known before the string exists;
+ * Both formats cap a cell at this length. `REPT`, `SUBSTITUTE` and `REPLACE`
+ * are bounded here because their result size is known before the string exists;
  * concatenation is bounded by `MAX_TEXT_GROWTH` instead.
  */
 export def const MAX_TEXT_RESULT as int init 32767;
@@ -438,7 +489,16 @@ func fnText(flat as list of Value) {
     if (len($flat) < 2) {
         return Value.Err{code: ERR_VALUE};
     }
-    return Value.Text{body: applyFormat($flat[0], asString($flat[1]))};
+    def code as string init formulaText($flat[1]);
+    if (isGeneralFormat($code)) {
+        return Value.Text{body: formulaText($flat[0])};
+    }
+    # Each `@` of a code repeats the text.
+    def repeats as int init strings.count($code, "@");
+    if ($repeats * len(formulaText($flat[0])) > MAX_TEXT_GROWTH) {
+        return Value.Err{code: ERR_VALUE};
+    }
+    return Value.Text{body: applyFormat($flat[0], $code)};
 }
 
 /**
@@ -476,7 +536,7 @@ func fnExact(flat as list of Value) {
     if (len($flat) < 2) {
         return Value.Err{code: ERR_VALUE};
     }
-    return Value.Bool{flag: asString($flat[0]) == asString($flat[1])};
+    return Value.Bool{flag: formulaText($flat[0]) == formulaText($flat[1])};
 }
 
 /**
@@ -509,7 +569,7 @@ func fnCode(flat as list of Value) {
     if (len($flat) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
-    def chars as list of string init strings.chars(asString($flat[0]));
+    def chars as list of string init strings.chars(formulaText($flat[0]));
     if (len($chars) == 0) {
         return Value.Err{code: ERR_VALUE};
     }
@@ -629,6 +689,9 @@ func fnDate(flat as list of Value) {
     if (len($flat) < 3) {
         return Value.Err{code: ERR_VALUE};
     }
+    if (not numbersFrom($flat, 0)) {
+        return Value.Err{code: ERR_VALUE};
+    }
     def year as int init countArg($flat, 0, -1);
     def month as int init countArg($flat, 1, -1);
     def day as int init countArg($flat, 2, -1);
@@ -724,7 +787,7 @@ func fnDateValue(flat as list of Value) {
     def at as time.Time init time.fromIso("1970-01-01T00:00:00Z");
     def ok as bool init true;
     try {
-        $at = parseIsoDate(asString($flat[0]));
+        $at = parseIsoDate(formulaText($flat[0]));
     } catch (e) {
         $ok = false;
     }
@@ -784,6 +847,9 @@ func fnEdate(flat as list of Value) {
         $ok = false;
     }
     if (not $ok) {
+        return Value.Err{code: ERR_VALUE};
+    }
+    if (not numbersFrom($flat, 1)) {
         return Value.Err{code: ERR_VALUE};
     }
     def months as int init countArg($flat, 1, 0);

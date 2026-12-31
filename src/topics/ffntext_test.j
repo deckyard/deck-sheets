@@ -204,3 +204,31 @@ func testADatePastTheClockIsANumError() {
     assertFn("DATE(2026,1,1E15)", "#NUM!");
     assertFn("DATEVALUE(\"2026-10-02T14:30:00\")*1", "46297");
 }
+
+func testANumberBecomesTextWithFifteenDigits() {
+    assertFn("0.1+0.2&\"\"", "0.3");
+    assertFn("LEN(0.1+0.2)", "3");
+    assertFn("LEFT(1/3,20)", "0.333333333333333");
+    assertFn("TEXT(0.1+0.2,\"General\")", "0.3");
+    # A result that stays a number keeps every digit.
+    assertFn("0.1+0.2", "0.30000000000000004");
+}
+
+func testReplaceIsBounded() {
+    assertFn("LEN(REPLACE(REPT(\"x\",32767),1,1,\"y\"))", "32767");
+    assertFn("REPLACE(REPT(\"x\",32767),1,0,\"y\")", "#VALUE!");
+}
+
+func testATextFormatThatRepeatsItsTextIsBounded() {
+    assertFn("TEXT(REPT(\"x\",30000),\"" + strings.replicate("@", 100) + "\")", "#VALUE!");
+    assertFn("TEXT(\"ab\",\"@-@\")", "ab-ab");
+}
+
+func testSearchReadsWildcards() {
+    assertFn("SEARCH(\"a?c\",\"xABC\")", "2");
+    assertFn("SEARCH(\"b*\",\"abc\",2)", "2");
+    assertFn("SEARCH(\"~?\",\"ab?\")", "3");
+    assertFn("SEARCH(\"a?c\",\"ac\")", "#VALUE!");
+    # FIND takes them literally.
+    assertFn("FIND(\"a?c\",\"abc\")", "#VALUE!");
+}

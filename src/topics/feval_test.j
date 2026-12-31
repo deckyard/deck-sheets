@@ -354,3 +354,84 @@ func testRecalculateKeepsStylesAndExtent() {
     testing.assertEqual(asString(cell($done.sheet, "B2")), "tail");
     testing.assertEqual(asString(cell($done.sheet, "B1")), "6");
 }
+
+func testReferencesIgnoreTheSheetNamesCase() {
+    assertEval("s!A1", "4");
+    assertEval("SUM(s!A1:B1)", "6");
+    assertEval("Other!A1", "#REF!");
+    # A name in the exact case comes first.
+    def wb as Workbook init Workbook{
+        sheets: [sheetOf("data", [[integer(1)]]), sheetOf("DATA", [[integer(2)]])],
+        date1904: false
+    };
+    testing.assertEqual(asString(evaluate($wb, "data", "DATA!A1")), "2");
+}
+
+/**
+ * A sheet whose first column doubles the cell above, from 1.
+ *
+ * @param name {string} the sheet's name
+ * @param count {int} how many rows
+ * @return {Workbook} a workbook holding it
+ */
+func doublingColumn(name as string, count as int) {
+    def lines as list of list of Value init [[integer(1)]];
+    for (def r in 1..$count) {
+        def above as string init "A" + convert.toString($r);
+        $lines[] = [formula($above + "+" + $above, "stale")];
+    }
+    return addSheet(newWorkbook(), sheetOf($name, $lines));
+}
+
+func testASheetNameMayHoldAnExclamationMark() {
+    def wb as Workbook init doublingColumn("a!b", 40);
+    # 2^39 evaluations if the cells were not resolved first.
+    testing.assertEqual(asString(evaluate($wb, "a!b", "A40")), "549755813888");
+    testing.assertEqual(asString(evaluate($wb, "a!b", "'a!b'!A4")), "8");
+    def done as Recalculated init recalculate($wb, "a!b");
+    testing.assertEqual(asString(cell($done.sheet, "A5")), "16");
+}
+
+func testOneFormulasRangesHaveATotal() {
+    # Hours and gigabytes if each range were listed cell by cell.
+    def many as string init strings.replicate("A1:ALK1000,", 100);
+    assertEval("SUM(" + $many + "1)", "#NUM!");
+    assertEval("SUM(A1:B1,A1:B1)", "12");
+    testing.assertEqual(reachedCells(reachesOf(parseFormula("SUM(A1:B3,C1)*D4"), "S")), 8);
+    # A cell with such a formula is an error, not the whole sheet.
+    def wb as Workbook init addSheet(
+        newWorkbook(),
+        sheetOf("S", [[formula("SUM(" + $many + "1)", ""), formula("1+1", "")]]));
+    def done as Recalculated init recalculate($wb, "S");
+    testing.assertEqual(asString(cell($done.sheet, "A1")), "#NUM!");
+    testing.assertEqual(asString(cell($done.sheet, "B1")), "2");
+    testing.assertEqual($done.failed, 1);
+}
+
+func testARangeListsOnlyItsFormulaCells() {
+    def s as Sheet init sheetOf("S", [[formula("1", ""), integer(2)]]);
+    $s = setCell($s, "C900000", formula("2", ""));
+    $s = setCell($s, "E5", formula("3", ""));
+    def wb as Workbook init addSheet(newWorkbook(), $s);
+    def seen as list of int init [];
+    # Once over the rows of the sheet, once over the rows of the range.
+    for (def body in ["A1:D1000000", "B5:E6", "B1:D1", "Z!A1"]) {
+        $seen[] = len(formulaCellsIn($wb, rangeReach($body, "S")));
+    }
+    testing.assertEqual($seen, [2, 1, 0, 0]);
+    testing.assertEqual(formulaCellsIn($wb, rangeReach("C900000", "S")), [cellId(0, 899999, 2)]);
+}
+
+func testABlankRangeIsReadWithItsGaps() {
+    def s as Sheet init setCell(setCell(newSheet("S"), "B2", integer(1)), "D4", integer(2));
+    def wb as Workbook init addSheet(newWorkbook(), $s);
+    testing.assertEqual(asString(evaluate($wb, "S", "COUNTBLANK(A1:E5)")), "23");
+    testing.assertEqual(asString(evaluate($wb, "S", "MATCH(2,D1:D9,0)")), "4");
+    testing.assertEqual(asString(evaluate($wb, "S", "INDEX(B2:D4,3,3)")), "2");
+    testing.assertEqual(asString(evaluate($wb, "S", "SUM(C1:C9)")), "0");
+}
+
+func testAFormulaCellWithoutItsExpressionKeepsItsResult() {
+    def wb as Workbook init addSheet(newWorkbook(), sheetOf("S", [[formula("", "kept")]]));
+    testing.assertEqual(asString(cell(recalculate($wb, "S").sheet, "A1")), "kept");
+}

@@ -29,11 +29,10 @@
 # they are what those two do.
 
 /**
- * The widest number this engine will place digit by digit.
+ * The magnitude from which on a number is rendered plainly.
  *
- * Above it the rounding arithmetic would overflow an int64 on the way to a
- * digit string (`amount * 10^places`), so the value is rendered plainly
- * instead. 10^15 keeps a format with four decimal places inside the range.
+ * Its whole part alone has more digits than the `SIGNIFICANT_DIGITS` a
+ * rendering is rounded to.
  */
 export def const MAX_FORMATTED as float init 1000000000000000.0;
 
@@ -490,7 +489,8 @@ func guardAccepts(guard as FormatGuard, amount as float) {
  * A section with the modifiers that say nothing about the text removed.
  *
  * `[Red]`, `[$-409]` and a condition are all dropped. `[h]`, `[m]` and `[s]`
- * are kept, because those are elapsed-time tokens and do say something.
+ * are kept, because those are elapsed-time tokens and do say something. The
+ * currency of `[$€-407]` stays as escaped literal text.
  *
  * @param section {string} the section
  * @return {string} the section with only meaningful brackets left
@@ -523,6 +523,10 @@ func visibleSection(section as string) {
                 $out[] = $inside;
                 $out[] = "]";
             }
+            for (def symbol in strings.chars(currencyText($inside))) {
+                $out[] = "\\";
+                $out[] = $symbol;
+            }
             $i = $close + 1;
             continue;
         }
@@ -530,6 +534,23 @@ func visibleSection(section as string) {
         $i = $i + 1;
     }
     return strings.join($out, "");
+}
+
+/**
+ * The text a `[$€-407]` token shows: what is between the `$` and the locale.
+ *
+ * @param inside {string} what the brackets hold
+ * @return {string} the text, `""` for a bare locale and for any other token
+ */
+func currencyText(inside as string) {
+    if (not strings.startsWith($inside, "$")) {
+        return "";
+    }
+    def dash as int init strings.lastIndexOf($inside, "-");
+    if ($dash < 0) {
+        return $inside[1..len($inside)];
+    }
+    return $inside[1..$dash];
 }
 
 /**
@@ -565,6 +586,8 @@ func isElapsedToken(inside as string) {
  * @field percents {int} how many `%` scale it up
  * @field fraction {bool} whether the section is a `?/?` fraction form
  * @field anySlot {bool} whether it holds any digit placeholder at all
+ * @field malformed {bool} whether it has a second point, exponent or slash, or
+ *   an exponent without a placeholder
  */
 def struct NumShape {
     intSlots as int,
@@ -574,7 +597,8 @@ def struct NumShape {
     thousands as int,
     percents as int,
     fraction as bool,
-    anySlot as bool
+    anySlot as bool,
+    malformed as bool
 };
 
 /**
@@ -592,7 +616,8 @@ func scanNumShape(section as string) {
         thousands: 0,
         percents: 0,
         fraction: false,
-        anySlot: false
+        anySlot: false,
+        malformed: false
     };
     def chars as list of string init strings.chars($section);
     def where as string init "int";
@@ -619,6 +644,9 @@ func scanNumShape(section as string) {
             }
             $trailing = 0;
         } elseif ($ch == ".") {
+            if ($where != "int") {
+                $out.malformed = true;
+            }
             $where = "frac";
             $trailing = 0;
         } elseif ($ch == ",") {
@@ -630,10 +658,16 @@ func scanNumShape(section as string) {
             $out.percents = $out.percents + 1;
             $trailing = 0;
         } elseif (strings.lower($ch) == "e" and isExponentStart($chars, $i)) {
+            if ($where == "exp") {
+                $out.malformed = true;
+            }
             $where = "exp";
             $i = $i + 2;
             continue;
         } elseif ($ch == "/" and $out.anySlot) {
+            if ($out.fraction) {
+                $out.malformed = true;
+            }
             $out.fraction = true;
             $trailing = 0;
         } else {
@@ -643,6 +677,9 @@ func scanNumShape(section as string) {
     }
     # Only commas at the very end of the digit skeleton scale the value.
     $out.thousands = $trailing;
+    if ($where == "exp" and $out.expSlots == 0) {
+        $out.malformed = true;
+    }
     return $out;
 }
 
@@ -735,7 +772,8 @@ func renderNumberSection(amount as float, section as string, locale as Locale) {
         return emitLiterals($section);
     }
     def scaled as float init scaleForShape($amount, $shape);
-    if (math.abs($scaled) >= MAX_FORMATTED) {
+    if ($shape.malformed or math.abs($scaled) >= MAX_FORMATTED or
+        ($shape.fraction and not isReadableFraction($scaled, $section))) {
         return plainNumberIn($amount, $locale);
     }
     if ($shape.expSlots > 0) {
@@ -751,7 +789,7 @@ func renderNumberSection(amount as float, section as string, locale as Locale) {
  * A number rendered plainly, with the region's decimal separator.
  *
  * The fallback wherever a format cannot be applied - a value too wide for
- * the digit arithmetic, a date code over something that is not a date, or
+ * the digit arithmetic, a malformed code, a date code over something that is not a date, or
  * the `@` of a text format. `numberText` always writes a dot, and it never
  * groups, so swapping the one separator is the whole of it.
  *
@@ -772,11 +810,15 @@ func plainNumberIn(amount as float, locale as Locale) {
  *
  * @param amount {float} the number
  * @param shape {NumShape} the section's shape
- * @return {float} the number as the digits will show it
+ * @return {float} the number as the digits will show it, or some number past
+ *   `MAX_FORMATTED` when the `%` signs leave the range of a float
  */
 func scaleForShape(amount as float, shape as NumShape) {
     def out as float init $amount;
     for (def i in 0..$shape.percents) {
+        if (math.abs($out) > 1e300) {
+            return $out;
+        }
         $out = $out * 100.0;
     }
     for (def i in 0..$shape.thousands) {
@@ -801,65 +843,26 @@ def struct NumDigits {
 /**
  * Split a number into digit strings, rounded to a number of places.
  *
- * Rounded through integers rather than through text, so the result is the
- * digits the format asked for and not whatever a float prints as.
+ * On the 15 significant digits of `decimalOf`, so `1.005` through `0.00` is
+ * `1.01`. Any further placeholder pads with a zero.
  *
  * @param amount {float} the number
  * @param places {int} how many fraction digits to keep
  * @return {NumDigits} the digits
  */
 func digitsOf(amount as float, places as int) {
-    def negative as bool init $amount < 0.0;
-    def size as float init math.abs($amount);
-    def kept as int init roundablePlaces($size, $places);
-    def scale as int init 1;
-    for (def i in 0..$kept) {
-        $scale = $scale * 10;
+    def rounded as Decimal init placedDecimal(decimalOf(math.abs($amount)), $places, ROUND_HALF);
+    def body as string init convert.toString($rounded.units);
+    if ($rounded.units > 0) {
+        $body = $body + strings.replicate("0", $rounded.exponent + $places);
     }
-    def lifted as int init math.round($size * convert.toFloat($scale));
-    def whole as int init $lifted // $scale;
-    def rest as int init $lifted - $whole * $scale;
-    def decimals as string init "";
-    if ($kept > 0) {
-        $decimals = convert.toString($rest);
-        while (len($decimals) < $kept) {
-            $decimals = "0" + $decimals;
-        }
-    }
-    return NumDigits{whole: convert.toString($whole), decimals: $decimals, negative: $negative};
-}
-
-/**
- * How many decimal places can be rounded to without overflowing.
- *
- * The rounding lifts the value by `10^places` into an int, so a wide value
- * with a long format overflows an int64 and raises `kind: "runtime"` - which
- * this deck's error contract forbids and a file is free to ask for. Fifteen
- * is also about where a double runs out of significant digits, so nothing is
- * lost that was ever there; any further placeholders pad with zeros, which
- * is what they would have shown anyway.
- *
- * @param size {float} the value's magnitude
- * @param places {int} how many places the format asked for
- * @return {int} how many places to round to
- */
-func roundablePlaces(size as float, places as int) {
-    def kept as int init $places;
-    if ($kept > 15) {
-        $kept = 15;
-    }
-    def room as float init 1.0e18;
-    while ($kept > 0) {
-        def lifted as float init $size;
-        for (def i in 0..$kept) {
-            $lifted = $lifted * 10.0;
-        }
-        if ($lifted < $room) {
-            return $kept;
-        }
-        $kept = $kept - 1;
-    }
-    return 0;
+    $body = strings.replicate("0", math.max($places + 1 - len($body), 0)) + $body;
+    def point as int init len($body) - $places;
+    return NumDigits{
+        whole: $body[..$point],
+        decimals: $body[$point..len($body)],
+        negative: $amount < 0.0
+    };
 }
 
 /**
@@ -1313,27 +1316,20 @@ func renderTextSection(body as string, section as string) {
  * @return {string} the rendering
  */
 func emitScientific(amount as float, section as string, shape as NumShape, locale as Locale) {
-    def size as float init math.abs($amount);
-    def exponent as int init 0;
-    if ($size != 0.0) {
-        $exponent = math.floor(math.log10($size));
-    }
     # The mantissa carries as many integer digits as the section asked for,
     # which is how `##0.0E+0` comes out in engineering steps of three.
-    def lead as int init $shape.intSlots;
-    if ($lead < 1) {
-        $lead = 1;
-    }
-    if ($lead > 1) {
-        $exponent = ($exponent // $lead) * $lead;
-    }
-    def mantissa as float init $amount;
-    for (def i in 0..abs($exponent)) {
-        if ($exponent > 0) {
-            $mantissa = $mantissa / 10.0;
-        } else {
-            $mantissa = $mantissa * 10.0;
-        }
+    def lead as int init math.max($shape.intSlots, 1);
+    def digits as Decimal init decimalOf(math.abs($amount));
+    def exponent as int init leadingExponent($digits, $lead);
+    # Rounded before the exponent is final: 9.999 with two decimals is 1.00E+01.
+    $digits = placedDecimal($digits, $shape.fracSlots - $exponent, ROUND_HALF);
+    $exponent = leadingExponent($digits, $lead);
+    def mantissa as float init decimalValue(Decimal{
+        units: $digits.units,
+        exponent: $digits.exponent - $exponent
+    });
+    if ($amount < 0.0) {
+        $mantissa = -$mantissa;
     }
     def head as string init emitPlain(
         $mantissa,
@@ -1341,6 +1337,21 @@ func emitScientific(amount as float, section as string, shape as NumShape, local
         mantissaShape($shape),
         $locale);
     return $head + exponentText($section, $shape, $exponent);
+}
+
+/**
+ * The power of ten a scientific rendering shows.
+ *
+ * @param digits {Decimal} the number
+ * @param lead {int} how many integer digits the mantissa may have
+ * @return {int} the exponent, a multiple of `lead`, 0 for zero
+ */
+func leadingExponent(digits as Decimal, lead as int) {
+    if ($digits.units == 0) {
+        return 0;
+    }
+    def exponent as int init $digits.exponent + len(convert.toString($digits.units)) - 1;
+    return ($exponent // $lead) * $lead;
 }
 
 /**
@@ -1427,11 +1438,8 @@ func emitFraction(amount as float, section as string, shape as NumShape) {
     def wholePart as string init wholeOfFraction($halves[0]);
     def hasWhole as bool init $wholePart != "";
     def size as float init math.abs($amount);
-    def whole as int init 0;
-    if ($hasWhole) {
-        $whole = math.floor($size);
-        $size = $size - convert.toFloat($whole);
-    }
+    def whole as int init math.floor($size);
+    $size = $size - convert.toFloat($whole);
     def fixed as int init fixedDenominator($halves[1]);
     def found as Rational init bestRational($size, $fixed, slotCount($halves[1]));
     if ($hasWhole and $found.numerator == $found.denominator) {
@@ -1440,7 +1448,36 @@ func emitFraction(amount as float, section as string, shape as NumShape) {
         $whole = $whole + 1;
         $found = Rational{numerator: 0, denominator: $found.denominator};
     }
+    if (not $hasWhole) {
+        # `?/?` shows 1.5 as 3/2.
+        $found.numerator = $found.numerator + $whole * $found.denominator;
+    }
     return fractionText($amount, $whole, $found, $hasWhole, $halves);
+}
+
+/**
+ * Whether a fraction section can show a number.
+ *
+ * Its denominator has to hold a `?`, a `#` or a digit other than 0, and to be
+ * no longer than `MAX_FRACTION_DIGITS` when it is written out. The numerator
+ * has to stay a whole number an int holds.
+ *
+ * @param amount {float} the number, already scaled
+ * @param section {string} the section
+ * @return {bool} whether to render it
+ */
+func isReadableFraction(amount as float, section as string) {
+    def halves as list of string init splitOnSlash($section);
+    if (not regex.matches('[?#1-9]', $halves[1])) {
+        return false;
+    }
+    def fixed as int init fixedDenominator($halves[1]);
+    def digits as int init math.min(slotCount($halves[1]), MAX_FRACTION_DIGITS);
+    if ($fixed > 0) {
+        $digits = len(convert.toString($fixed));
+    }
+    return $digits <= MAX_FRACTION_DIGITS and
+        math.abs($amount) * convert.toFloat(math.powInt(10, $digits)) < 1e18;
 }
 
 /**
@@ -1710,12 +1747,69 @@ func renderDateSection(v as Value, amount as float, section as string, locale as
         return plainNumberIn($amount, $locale);
     }
     def tokens as list of string init dateTokens($section);
+    def places as int init secondPlaces($tokens);
+    def serial as float init $amount;
+    def fraction as string init "";
+    if ($places > 0) {
+        # The seconds are cut rather than rounded, as the fraction follows.
+        def scale as int init math.powInt(10, $places);
+        def ticks as int init math.round($amount * 86400.0 * convert.toFloat($scale));
+        $serial = convert.toFloat($ticks // $scale) / 86400.0;
+        $at = fromSerial($serial, false);
+        $fraction = padded($ticks % $scale, $places);
+    }
     def twelveHour as bool init hasMeridiem($tokens);
     def out as list of string init [];
-    for (def i in 0..len($tokens)) {
-        $out[] = dateTokenText($tokens, $i, $at, $amount, $twelveHour, $locale);
+    def i as int init 0;
+    while ($i < len($tokens)) {
+        if ($places > 0 and secondPlacesAt($tokens, $i) > 0) {
+            def width as int init secondPlacesAt($tokens, $i);
+            $out[] = $locale.decimal + $fraction[..math.min($width, $places)] +
+                strings.replicate("0", math.max($width - $places, 0));
+            $i = $i + 1 + $width;
+            continue;
+        }
+        $out[] = dateTokenText($tokens, $i, $at, $serial, $twelveHour, $locale);
+        $i = $i + 1;
     }
     return strings.join($out, "");
+}
+
+/** The most decimals of a second a serial is precise enough for. */
+def const MAX_SECOND_PLACES as int init 6;
+
+/**
+ * How many decimals of a second a date section shows.
+ *
+ * @param tokens {list of string} the section's tokens
+ * @return {int} the most any `ss.000` has, up to `MAX_SECOND_PLACES`
+ */
+func secondPlaces(tokens as list of string) {
+    def most as int init 0;
+    for (def i in 0..len($tokens)) {
+        $most = math.max($most, secondPlacesAt($tokens, $i));
+    }
+    return math.min($most, MAX_SECOND_PLACES);
+}
+
+/**
+ * How many `0` a point after a seconds token has behind it.
+ *
+ * @param tokens {list of string} the section's tokens
+ * @param at {int} which token
+ * @return {int} the count, 0 when this is no such point
+ */
+func secondPlacesAt(tokens as list of string, at as int) {
+    if ($at == 0 or $tokens[$at] != LITERAL_MARK + "." or
+        not regex.matches('^\[?[sS]', $tokens[$at - 1])) {
+        return 0;
+    }
+    def count as int init 0;
+    while ($at + 1 + $count < len($tokens) and
+        $tokens[$at + 1 + $count] == LITERAL_MARK + "0") {
+        $count = $count + 1;
+    }
+    return $count;
 }
 
 /**

@@ -247,3 +247,37 @@ func failOnTooMuchSharedText() {
 func testSharedTextIsCapped() {
     testing.assertThrows("failOnTooMuchSharedText", "limit");
 }
+
+func testApostrophesAreScannedOnce() {
+    # The ratio is about 4 for one pass and 16 for one scan per apostrophe.
+    def nanos as list of int init [];
+    for (def count in [1000, 4000]) {
+        def source as string init strings.replicate("'a'", $count);
+        def before as time.Time init time.now();
+        testing.assertEqual(toOpenFormula($source), $source);
+        $nanos[] = time.sub(time.now(), $before).nanos;
+    }
+    testing.assertTrue($nanos[1] < $nanos[0] * 10 + 5000000);
+}
+
+func testQualifierEndsAgreeWithOneScanEach() {
+    for (def source in [
+        "'a b'!A1",
+        "'it''s'!B2+'x'!C3",
+        "'a''a''a",
+        "''''!A1",
+        "'a'b'!A1",
+        "A1:'x'!B2",
+        "''!A1'''",
+        "no quote"
+    ]) {
+        def chars as list of string init strings.chars($source);
+        def ends as list of int init qualifierEnds($chars);
+        for (def i in 0..len($ends)) {
+            if ($chars[$i] == "'") {
+                testing.assertEqual($ends[$i], quotedQualifierEnd($chars, $i));
+            }
+        }
+    }
+    assertDialectPair("'it''s'!A1:B2+'x y'!C3", "['it''s'.A1:.B2]+['x y'.C3]");
+}

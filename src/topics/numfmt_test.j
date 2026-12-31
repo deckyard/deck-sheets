@@ -487,3 +487,69 @@ func testTheFirstConditionedSectionKeepsTheSign() {
     assertFormat(-5.0, "0.00;(0.00)", "(5.00)");
     assertFormat(5.0, "[>10]0;[<0]0", "###");
 }
+
+func testRoundingWorksOnTheDecimalDigitsShown() {
+    assertFormat(1.005, "0.00", "1.01");
+    assertFormat(-1.005, "0.00", "-1.01");
+    assertFormat(0.285, "0.00", "0.29");
+    assertFormat(1.45, "0.0", "1.5");
+    assertFormat(1.005, "0.0%", "100.5%");
+    assertFormat(0.99999, "0.00", "1.00");
+    assertFormat(0.004, "0.00", "0.00");
+    assertFormat(1e14, "0.00", "100000000000000.00");
+    assertFormat(1.0 / 3.0, "0.00000000000000000", "0.33333333333333300");
+}
+
+func testAScientificMantissaStaysBelowTen() {
+    assertFormat(9.999, "0.00E+00", "1.00E+01");
+    assertFormat(-99999.0, "0.0E+0", "-1.0E+5");
+    assertFormat(0.00099999, "0.00E+00", "1.00E-03");
+    assertFormat(999.96, "##0.0E+0", "1.0E+3");
+    assertFormat(12345.0, "##0.0E+0", "12.3E+3");
+    assertFormat(0.0, "0.00E+00", "0.00E+00");
+}
+
+func testABracketedCurrencyIsShown() {
+    assertFormat(1234.5, "[$$-409]#,##0.00", "$1,234.50");
+    assertFormat(1234.5, "#,##0.00 [$€-407]", "1,234.50 €");
+    assertFormat(5.0, "[$CHF] 0", "CHF 5");
+    assertFormat(5.0, "[$-409]0", "5");
+    # Letters of a currency are no date fields.
+    assertFormat(5.0, "0 [$dhs-409]", "5 dhs");
+}
+
+func testAMalformedCodeShowsThePlainValue() {
+    for (def code in [
+        "0.0.0",
+        "0E+",
+        "0E+0E+0",
+        "?/",
+        "?/0",
+        "0/0/0",
+        "?/999999999999999999",
+        "0" + strings.replicate("%", 200)
+    ]) {
+        assertFormat(1.5, $code, "1.5");
+    }
+    assertFormat(1e14, "?/999999999", "100000000000000");
+}
+
+func testAFractionWithoutAWholePartHoldsAllOfTheNumber() {
+    assertFormat(1.5, "?/?", "3/2");
+    assertFormat(2.0, "?/?", "2/1");
+    assertFormat(-1.25, "?/8", "-10/8");
+}
+
+func testDecimalsOfASecond() {
+    def at as float init 30.76 / 86400.0;
+    assertFormat($at, "mm:ss", "00:31");
+    assertFormat($at, "mm:ss.0", "00:30.8");
+    assertFormat($at, "mm:ss.00", "00:30.76");
+    assertFormat($at, "[ss].000", "30.760");
+    assertFormat($at, "mmss.0", "0030.8");
+    assertFormat(59.96 / 86400.0, "mm:ss.0", "01:00.0");
+    assertFormat(30.0 / 86400.0, "ss.00000000", "30.00000000");
+    testing.assertEqual(
+        applyFormatIn(number($at), "ss.0", withSeparators(defaultLocale(), ",", ".")),
+        "30,8");
+}

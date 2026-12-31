@@ -421,3 +421,14 @@ func testPatchingAFormulaWritesItsResultInItsType() {
     testing.assertTrue(strings.contains($part, '<c r="D1" t="b"><f>1=1</f><v>1</v></c>'));
     testing.assertTrue(strings.contains($part, "<f>TODAY()</f><v>46297</v>"));
 }
+
+func patchAControlCharacterIntoAFormat() {
+    patchXlsxCells(
+        writeXlsx(workbookWith("Data")),
+        "Data",
+        {"A1": CellPatch{value: integer(1), format: "0\u0001"}});
+}
+
+func testAPatchedFormatHoldsOnlyWhatXmlCan() {
+    testing.assertThrows("patchAControlCharacterIntoAFormat", ERROR_KIND);
+}

@@ -77,7 +77,17 @@ export func evaluate(wb as Workbook, sheetName as string, source as string) {
     def tree as Expr init parseFormula($source);
     # Resolve what the formula depends on first, so the walk below never
     # follows a reference into another formula. See `resolveFrom`.
-    def work as Workbook init resolveFrom($wb, $sheetName, referencesOf($tree, $sheetName));
+    def reaches as list of Reach init reachesOf($tree, $sheetName);
+    if (reachedCells($reaches) > MAX_FORMULA_CELLS) {
+        return Value.Err{code: ERR_NUM};
+    }
+    def seeds as list of int init [];
+    for (def one in $reaches) {
+        for (def cell in formulaCellsIn($wb, $one)) {
+            $seeds[] = $cell;
+        }
+    }
+    def work as Workbook init resolveFrom($wb, $seeds);
     return evalExpr($tree, $work, Scope{sheetName: $sheetName, visiting: {}, depth: 0});
 }
 
@@ -117,13 +127,15 @@ export func recalculate(wb as Workbook, sheetName as string) {
     # And one resolution pass for the whole sheet, so a cell that several
     # others depend on is computed once rather than once per dependent.
     def lines as list of int init lists.sort(maps.keys($wb.sheets[$which].cellRows));
-    def seeds as list of string init [];
+    def seeds as list of int init [];
     for (def r in $lines) {
-        for (def c in $wb.sheets[$which].cellRows[$r].cols) {
-            $seeds[] = cellKey($sheetName, Ref{row: $r, col: $c});
+        for (def i in 0..len($wb.sheets[$which].cellRows[$r].cols)) {
+            if (isFormula($wb.sheets[$which].cellRows[$r].values[$i])) {
+                $seeds[] = cellId($which, $r, $wb.sheets[$which].cellRows[$r].cols[$i]);
+            }
         }
     }
-    def work as Workbook init resolveFrom($wb, $sheetName, $seeds);
+    def work as Workbook init resolveFrom($wb, $seeds);
     # Resolution replaces cells in place and adds none, so a formula's result
     # sits at the same position in the working copy.
     def cells as map of int to CellRow init $wb.sheets[$which].cellRows;
@@ -293,8 +305,7 @@ func evalExpr(node as Expr, book as Workbook, scope as Scope) {
 /**
  * Work out a reference to one cell.
  *
- * A reference to a formula evaluates that formula, which is what makes the
- * dependency graph implicit. A reference already being evaluated is a cycle.
+ * The sheet name is compared ignoring case, as in the applications.
  *
  * @param body {string} the reference as written
  * @param book {Workbook} the workbook every reference reads from
@@ -307,7 +318,8 @@ func evalCellRef(body as string, book as Workbook, scope as Scope) {
     if ($sheetName == "") {
         $sheetName = $scope.sheetName;
     }
-    if (not hasSheet($book, $sheetName)) {
+    def which as int init sheetIndexIgnoringCase($book, $sheetName);
+    if ($which < 0) {
         return Value.Err{code: ERR_REF};
     }
     def at as Ref init Ref{row: 0, col: 0};
@@ -320,19 +332,7 @@ func evalCellRef(body as string, book as Workbook, scope as Scope) {
     if (not $ok) {
         return Value.Err{code: ERR_REF};
     }
-    def key as string init cellKey($sheetName, $at);
-    if (maps.has($scope.visiting, $key)) {
-        return Value.Err{code: ERR_CIRCULAR};
-    }
-    def v as Value init cellInScope($book, $sheetName, $at);
-    match ($v) {
-        when Formula(f) {
-            def inner as map of string to bool init $scope.visiting;
-            $inner[$key] = true;
-            return evalNested($f.source, $sheetName, $inner, $book, $scope);
-        }
-        else { return $v; }
-    }
+    return evalCellAt($which, $at, $book, $scope);
 }
 
 /**
@@ -421,9 +421,9 @@ func grownText(body as string) {
 export def const MAX_RESOLVED_CELLS as int init 500000;
 
 /**
- * Resolve every formula a set of references depends on, into literal values.
+ * Resolve formula cells, and every one they depend on, into literal values.
  *
- * In the returned working copy, each formula cell reached from `seeds` is
+ * In the returned working copy each formula cell reached from `seeds` is
  * replaced by its value, so evaluating against it follows no references.
  *
  * The obvious shape (follow a reference, evaluate what it holds, recurse) is
@@ -443,231 +443,144 @@ export def const MAX_RESOLVED_CELLS as int init 500000;
  * that will not parse resolves to `#NAME?`.
  *
  * @param wb {Workbook} the workbook to resolve against
- * @param sheetName {string} the sheet unqualified references belong to
- * @param seeds {list of string} the references to start from
+ * @param seeds {list of int} the formula cells to start from, see `cellId`
  * @return {Workbook} a working copy with those formulas replaced by values
  */
-func resolveFrom(wb as Workbook, sheetName as string, seeds as list of string) {
+func resolveFrom(wb as Workbook, seeds as list of int) {
     def work as Workbook init $wb;
-    def done as map of string to bool init {};
+    def done as map of int to bool init {};
     # `onStack` marks membership rather than removing keys, and the stack
     # carries a live length instead of being truncated. Both because
     # rebuilding a map and slicing a list each copy the whole collection, so
     # doing either once per cell made a long chain quadratic: a 2 000-cell
     # chain took 16.4 s that way, against 2.5 s this way.
-    def onStack as map of string to bool init {};
-    def stack as list of string init [];
-    for (def seed in $seeds) {
-        $stack[] = $seed;
-    }
+    def onStack as map of int to bool init {};
+    def stack as list of int init $seeds;
     def high as int init len($stack);
     def resolved as int init 0;
     while ($high > 0) {
-        def key as string init $stack[$high - 1];
-        if (maps.has($done, $key)) {
+        def id as int init $stack[$high - 1];
+        if (maps.has($done, $id)) {
             $high = $high - 1;
             continue;
         }
         # Looked up here rather than in a helper taking the workbook: a
         # function that is handed `$work` and calls into another module
         # copies it, once per cell.
-        def found as CellFound init CellFound{
-            ok: false,
-            which: 0,
-            row: 0,
-            slot: -1,
-            sheetName: $sheetName,
-            source: ""
+        def which as int init $id // SHEET_IDS;
+        def at as Ref init Ref{
+            row: $id % SHEET_IDS // (MAX_COLUMN + 1),
+            col: $id % (MAX_COLUMN + 1)
         };
-        def spot as CellSpot init spotOf($key, $sheetName);
-        if ($spot.ok and hasSheet($work, $spot.sheetName)) {
-            $found.ok = true;
-            $found.which = sheetIndexOf($work, $spot.sheetName);
-            $found.row = $spot.at.row;
-            $found.sheetName = $spot.sheetName;
-            if (maps.has($work.sheets[$found.which].cellRows, $found.row)) {
-                $found.slot = cellSlot(
-                    $work.sheets[$found.which].cellRows[$found.row].cols,
-                    $spot.at.col);
-            }
-            if ($found.slot >= 0) {
-                $found.source = formulaSourceOf(
-                    $work.sheets[$found.which].cellRows[$found.row].values[$found.slot]);
-            }
-        }
-        def step as CellStep init stepFor($found, $sheetName, $done, $onStack);
-        if ($step.verdict == STEP_SKIP) {
-            $done[$key] = true;
-            $onStack[$key] = false;
+        def slot as int init cellSlot($work.sheets[$which].cellRows[$at.row].cols, $at.col);
+        def source as string init formulaSourceOf(
+            $work.sheets[$which].cellRows[$at.row].values[$slot]);
+        if ($source == "") {
+            # A formula cell read without its expression keeps its result.
+            $done[$id] = true;
             $high = $high - 1;
             continue;
         }
-        if ($step.verdict == STEP_MARK) {
-            $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = Value.Err{
-                code: $step.code
-            };
-            $done[$key] = true;
-            $onStack[$key] = false;
-            $high = $high - 1;
+        def plan as CellPlan init planOf($source, $work.sheets[$which].name);
+        def waiting as list of int init [];
+        for (def reach in $plan.reaches) {
+            for (def dep in formulaCellsIn($work, $reach)) {
+                if (maps.has($done, $dep)) {
+                    continue;
+                }
+                if (maps.has($onStack, $dep)) {
+                    $plan.code = ERR_CIRCULAR;
+                    continue;
+                }
+                $waiting[] = $dep;
+            }
+        }
+        if ($plan.code == "" and $resolved + len($waiting) > MAX_RESOLVED_CELLS) {
+            $plan.code = ERR_NUM;
+        }
+        if ($plan.code == "" and len($waiting) > 0) {
+            $onStack[$id] = true;
+            while (len($stack) < $high + len($waiting)) {
+                $stack[] = 0;
+            }
+            for (def i in 0..len($waiting)) {
+                $stack[$high + $i] = $waiting[$i];
+            }
+            $high = $high + len($waiting);
             continue;
         }
-        if ($step.verdict == STEP_WAIT) {
-            if ($resolved + len($step.waiting) > MAX_RESOLVED_CELLS) {
-                $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = Value.Err{
-                    code: ERR_NUM
-                };
-                $done[$key] = true;
-                $high = $high - 1;
-                continue;
-            }
-            $onStack[$key] = true;
-            while (len($stack) < $high + len($step.waiting)) {
-                $stack[] = "";
-            }
-            for (def i in 0..len($step.waiting)) {
-                $stack[$high + $i] = $step.waiting[$i];
-            }
-            $high = $high + len($step.waiting);
-            continue;
+        def value as Value init Value.Err{code: $plan.code};
+        if ($plan.code == "") {
+            # Every reference this cell makes is a literal now, so evaluating
+            # it follows nothing.
+            $value = evalExpr(
+                $plan.tree,
+                $work,
+                Scope{sheetName: $work.sheets[$which].name, visiting: {}, depth: 0});
+            $resolved = $resolved + 1;
         }
-        # Every reference this cell makes is a literal now, so evaluating it
-        # follows nothing.
-        def value as Value init evalExpr(
-            $step.tree,
-            $work,
-            Scope{sheetName: $step.sheetName, visiting: {}, depth: 0});
-        $work.sheets[$step.which].cellRows[$step.row].values[$step.slot] = $value;
-        $done[$key] = true;
-        $onStack[$key] = false;
+        $work.sheets[$which].cellRows[$at.row].values[$slot] = $value;
+        $done[$id] = true;
         $high = $high - 1;
-        $resolved = $resolved + 1;
     }
     return $work;
 }
 
-/** The cell needs nothing: it is a literal, a blank, or unreadable. */
-def const STEP_SKIP as string init "skip";
-
-/** The cell resolves to an error, which is in the step's `code`. */
-def const STEP_MARK as string init "mark";
-
-/** The cell is waiting on the dependencies in the step's `waiting`. */
-def const STEP_WAIT as string init "wait";
-
-/** The cell's dependencies are all resolved, so it can be computed. */
-def const STEP_COMPUTE as string init "compute";
+/** How many cell ids one sheet takes, see `cellId`. */
+def const SHEET_IDS as int init (MAX_ROW + 1) * (MAX_COLUMN + 1);
 
 /**
- * What `resolveFrom` should do with the cell on top of its stack.
+ * One number for a cell of a workbook.
  *
- * @field verdict {string} one of the four `STEP_` constants
- * @field which {int} the sheet's index in the workbook
- * @field row {int} the cell's zero-based row
- * @field slot {int} the cell's position in that row's `CellRow`, `-1` when absent
- * @field sheetName {string} the sheet the cell's formula belongs to
- * @field code {string} the error to write, when the verdict is `STEP_MARK`
- * @field waiting {list of string} what to resolve first, for `STEP_WAIT`
- * @field tree {Expr} the parsed expression, for `STEP_COMPUTE`
+ * The resolver tracks cells by it, so a sheet's name never has to be read
+ * back out of a key.
+ *
+ * @param which {int} the sheet's index
+ * @param row {int} the zero-based row
+ * @param col {int} the zero-based column
+ * @return {int} the id
  */
-def struct CellStep {
-    verdict as string,
-    which as int,
-    row as int,
-    slot as int,
-    sheetName as string,
-    code as string,
-    waiting as list of string,
-    tree as Expr
-};
-
-/**
- * Decide what one cell on the resolution stack needs next.
- *
- * Split out of `resolveFrom` so its loop stays flat rather than nesting four
- * deep.
- *
- * @param found {CellFound} the cell, already looked up by `resolveFrom`
- * @param sheetName {string} the sheet an unqualified key belongs to
- * @param done {map of string to bool} the cells already resolved
- * @param onStack {map of string to bool} the cells being resolved
- * @return {CellStep} what to do with it
- */
-func stepFor(
-    found as CellFound,
-    sheetName as string,
-    done as map of string to bool,
-    onStack as map of string to bool) {
-    def nothing as CellStep init CellStep{
-        verdict: STEP_SKIP,
-        which: 0,
-        row: 0,
-        slot: -1,
-        sheetName: $sheetName,
-        code: "",
-        waiting: [],
-        tree: Expr.Num{amount: 0.0}
-    };
-    if (not $found.ok) {
-        return $nothing;
-    }
-    def step as CellStep init $nothing;
-    $step.which = $found.which;
-    $step.row = $found.row;
-    $step.slot = $found.slot;
-    $step.sheetName = $found.sheetName;
-    def source as string init $found.source;
-    if ($source == "") {
-        # A literal, a blank, or a cell already replaced by its value.
-        return $step;
-    }
-    def tree as Expr init Expr.Num{amount: 0.0};
-    def parsed as bool init true;
-    try {
-        $tree = parseFormula($source);
-    } catch (e) {
-        $parsed = false;
-    }
-    if (not $parsed) {
-        # Unreadable, so the cell is `#NAME?` and nothing depends on it
-        # any further.
-        $step.verdict = STEP_MARK;
-        $step.code = ERR_NAME;
-        return $step;
-    }
-    $step.tree = $tree;
-    def scan as DepScan init unresolvedDeps($tree, $found.sheetName, $done, $onStack);
-    if ($scan.looping) {
-        $step.verdict = STEP_MARK;
-        $step.code = ERR_CIRCULAR;
-        return $step;
-    }
-    if (len($scan.waiting) > 0) {
-        $step.verdict = STEP_WAIT;
-        $step.waiting = $scan.waiting;
-        return $step;
-    }
-    $step.verdict = STEP_COMPUTE;
-    return $step;
+func cellId(which as int, row as int, col as int) {
+    return $which * SHEET_IDS + $row * (MAX_COLUMN + 1) + $col;
 }
 
 /**
- * Where a stack key points, and the formula held there.
+ * A formula read for resolution.
  *
- * @field ok {bool} whether the key names a cell on an existing sheet
- * @field which {int} the sheet's index
- * @field row {int} the cell's zero-based row
- * @field slot {int} the cell's position in that row's `CellRow`, `-1` when absent
- * @field sheetName {string} the sheet the cell belongs to
- * @field source {string} the formula's expression, or `""`
+ * @field code {string} the error the cell resolves to, or `""`
+ * @field tree {Expr} the parsed expression
+ * @field reaches {list of Reach} what it refers to
  */
-def struct CellFound {
-    ok as bool,
-    which as int,
-    row as int,
-    slot as int,
-    sheetName as string,
-    source as string
+def struct CellPlan {
+    code as string,
+    tree as Expr,
+    reaches as list of Reach
 };
+
+/**
+ * Read a formula cell for resolution.
+ *
+ * @param source {string} the expression
+ * @param sheetName {string} the sheet the cell is on
+ * @return {CellPlan} what it refers to, or the error it is
+ */
+func planOf(source as string, sheetName as string) {
+    def plan as CellPlan init CellPlan{code: "", tree: Expr.Num{amount: 0.0}, reaches: []};
+    try {
+        $plan.tree = parseFormula($source);
+    } catch (e) {
+        # Unreadable, so the cell is `#NAME?` and depends on nothing.
+        $plan.code = ERR_NAME;
+        return $plan;
+    }
+    def reaches as list of Reach init reachesOf($plan.tree, $sheetName);
+    if (reachedCells($reaches) > MAX_FORMULA_CELLS) {
+        $plan.code = ERR_NUM;
+        return $plan;
+    }
+    $plan.reaches = $reaches;
+    return $plan;
+}
 
 /**
  * The expression of a formula cell.
@@ -686,184 +599,176 @@ func formulaSourceOf(held as Value) {
 }
 
 /**
- * What a cell is still waiting on.
+ * The cells one reference or range covers.
  *
- * @field waiting {list of string} the dependencies not yet resolved
- * @field looping {bool} whether one of them is already being resolved
+ * @field ok {bool} whether it could be read at all
+ * @field sheetName {string} the sheet as the formula names it, never empty
+ * @field box {Area} the cells
  */
-def struct DepScan {
-    waiting as list of string,
-    looping as bool
+def struct Reach {
+    ok as bool,
+    sheetName as string,
+    box as Area
 };
 
 /**
- * Sort an expression's references into resolved, pending and circular.
+ * Read a reference or a range.
  *
- * @param tree {Expr} the cell's expression
- * @param sheetName {string} the sheet unqualified references belong to
- * @param done {map of string to bool} the cells already resolved
- * @param onStack {map of string to bool} the cells being resolved
- * @return {DepScan} what is still wanted, and whether that is a cycle
+ * @param body {string} the reference as written
+ * @param fallback {string} the sheet to assume when it names none
+ * @return {Reach} what it covers
  */
-func unresolvedDeps(
-    tree as Expr,
-    sheetName as string,
-    done as map of string to bool,
-    onStack as map of string to bool) {
-    def waiting as list of string init [];
-    def looping as bool init false;
-    for (def dep in referencesOf($tree, $sheetName)) {
-        if (maps.has($done, $dep)) {
-            continue;
-        }
-        if (maps.has($onStack, $dep)) {
-            $looping = true;
-            continue;
-        }
-        $waiting[] = $dep;
+func rangeReach(body as string, fallback as string) {
+    def colon as int init rangeColonAt($body);
+    def left as string init $body;
+    if ($colon >= 0) {
+        $left = $body[..$colon];
     }
-    return DepScan{waiting: $waiting, looping: $looping};
-}
-
-/**
- * Where a reference key points, once the sheet is filled in.
- *
- * @field sheetName {string} the sheet, never empty
- * @field at {Ref} the cell
- * @field ok {bool} whether the reference could be read at all
- */
-def struct CellSpot {
-    sheetName as string,
-    at as Ref,
-    ok as bool
-};
-
-/**
- * Read a `sheet!A1` key, defaulting the sheet.
- *
- * @param key {string} the reference
- * @param fallback {string} the sheet to assume when the key names none
- * @return {CellSpot} where it points
- */
-func spotOf(key as string, fallback as string) {
-    def halves as list of string init splitSheetRef($key);
-    def name as string init $halves[0];
-    if ($name == "") {
-        $name = $fallback;
-    }
-    def at as Ref init Ref{row: 0, col: 0};
-    def ok as bool init true;
+    def out as Reach init Reach{ok: false, sheetName: $fallback, box: invertedArea()};
     try {
-        $at = parseRef($halves[1]);
+        def halves as list of string init splitSheetRef($left);
+        if ($halves[0] != "") {
+            $out.sheetName = $halves[0];
+        }
+        def from as Ref init parseRef($halves[1]);
+        def to2 as Ref init $from;
+        if ($colon >= 0) {
+            $to2 = parseRef(splitSheetRef($body[$colon + 1..len($body)])[1]);
+        }
+        $out.box = area($from, $to2);
+        $out.ok = true;
     } catch (e) {
-        $ok = false;
+        $out.ok = false;
     }
-    return CellSpot{sheetName: $name, at: $at, ok: $ok};
+    return $out;
 }
 
 /**
- * Every cell an expression refers to, as `sheet!A1` keys.
+ * Everything an expression refers to.
  *
- * A range contributes every cell it covers, because any of them may hold a
- * formula. A range past `MAX_RANGE_CELLS` contributes nothing: the span
- * itself reports `#NUM!` when it is evaluated.
+ * As areas, so a range costs the same whatever it covers. An unreadable
+ * reference and a range past `MAX_RANGE_CELLS` are left out: evaluating them
+ * gives an error without reading a cell.
  *
  * @param node {Expr} the expression
  * @param sheetName {string} the sheet unqualified references belong to
- * @return {list of string} the keys, with repeats
+ * @return {list of Reach} the references, with repeats
  */
-func referencesOf(node as Expr, sheetName as string) {
-    def out as list of string init [];
+func reachesOf(node as Expr, sheetName as string) {
     match ($node) {
-        when Cell(c) {
-            def spot as CellSpot init spotOf($c.body, $sheetName);
-            if ($spot.ok) {
-                $out[] = cellKey($spot.sheetName, $spot.at);
-            }
-        }
-        when Span(sp) {
-            for (def key in spanKeys($sp.body, $sheetName)) {
-                $out[] = $key;
-            }
-        }
-        when Unary(u) {
-            for (def key in referencesInParts($u.parts, $sheetName)) {
-                $out[] = $key;
-            }
-        }
-        when Binary(b) {
-            for (def key in referencesInParts($b.parts, $sheetName)) {
-                $out[] = $key;
-            }
-        }
-        when Call(call) {
-            for (def key in referencesInParts($call.parts, $sheetName)) {
-                $out[] = $key;
-            }
-        }
-        else {
-        }
+        when Cell(c) { return reachList($c.body, $sheetName); }
+        when Span(sp) { return reachList($sp.body, $sheetName); }
+        when Unary(u) { return reachesInParts($u.parts, $sheetName); }
+        when Binary(b) { return reachesInParts($b.parts, $sheetName); }
+        when Call(call) { return reachesInParts($call.parts, $sheetName); }
+        else { return []; }
     }
-    return $out;
 }
 
 /**
- * Every cell a list of sub-expressions refers to.
+ * One reference as a list, empty when nothing would be read.
+ *
+ * @param body {string} the reference as written
+ * @param sheetName {string} the sheet unqualified references belong to
+ * @return {list of Reach} at most one entry
+ */
+func reachList(body as string, sheetName as string) {
+    def one as Reach init rangeReach($body, $sheetName);
+    if (not $one.ok or areaSize($one.box) > MAX_RANGE_CELLS) {
+        return [];
+    }
+    return [$one];
+}
+
+/**
+ * Everything a list of sub-expressions refers to.
  *
  * @param parts {list of Expr} the sub-expressions
  * @param sheetName {string} the sheet unqualified references belong to
- * @return {list of string} the keys, with repeats
+ * @return {list of Reach} the references, with repeats
  */
-func referencesInParts(parts as list of Expr, sheetName as string) {
-    def out as list of string init [];
+func reachesInParts(parts as list of Expr, sheetName as string) {
+    def out as list of Reach init [];
     for (def part in $parts) {
-        for (def key in referencesOf($part, $sheetName)) {
-            $out[] = $key;
+        for (def one in reachesOf($part, $sheetName)) {
+            $out[] = $one;
         }
     }
     return $out;
 }
 
 /**
- * Every cell key a range covers.
+ * How many cells some references cover, repeats included.
  *
- * @param body {string} the range as written
- * @param sheetName {string} the sheet unqualified references belong to
- * @return {list of string} the keys
+ * @param reaches {list of Reach} the references
+ * @return {int} the count
  */
-func spanKeys(body as string, sheetName as string) {
-    def out as list of string init [];
-    def colon as int init rangeColonAt($body);
-    if ($colon < 0) {
-        def one as CellSpot init spotOf($body, $sheetName);
-        if ($one.ok) {
-            $out[] = cellKey($one.sheetName, $one.at);
+func reachedCells(reaches as list of Reach) {
+    def total as int init 0;
+    for (def one in $reaches) {
+        $total = $total + areaSize($one.box);
+    }
+    return $total;
+}
+
+/**
+ * The formula cells a reference covers.
+ *
+ * Only stored cells are visited, over whichever is shorter: the rows of the
+ * reference or the rows the sheet holds.
+ *
+ * @param book {Workbook} the workbook
+ * @param reach {Reach} the reference
+ * @return {list of int} their ids, see `cellId`; none for an unknown sheet
+ */
+func formulaCellsIn(book as Workbook, reach as Reach) {
+    def out as list of int init [];
+    def which as int init sheetIndexIgnoringCase($book, $reach.sheetName);
+    if ($which < 0) {
+        return $out;
+    }
+    def top as int init $reach.box.from.row;
+    def bottom as int init $reach.box.to2.row;
+    def lines as list of int init [];
+    if ($bottom - $top < len($book.sheets[$which].cellRows)) {
+        for (def r in $top..($bottom + 1)) {
+            if (maps.has($book.sheets[$which].cellRows, $r)) {
+                $lines[] = $r;
+            }
         }
-        return $out;
+    } else {
+        for (def r in $book.sheets[$which].cellRows) {
+            if ($r >= $top and $r <= $bottom) {
+                $lines[] = $r;
+            }
+        }
     }
-    def leftHalf as string init $body[..$colon];
-    def rightHalf as string init $body[$colon + 1..len($body)];
-    def from as CellSpot init spotOf($leftHalf, $sheetName);
-    def to2 as CellSpot init spotOf($rightHalf, $from.sheetName);
-    if (not $from.ok or not $to2.ok) {
-        return $out;
-    }
-    def box as Area init Area{from: Ref{row: 0, col: 0}, to2: Ref{row: 0, col: 0}};
-    def ok as bool init true;
-    try {
-        $box = area($from.at, $to2.at);
-    } catch (e) {
-        $ok = false;
-    }
-    if (not $ok or areaSize($box) > MAX_RANGE_CELLS) {
-        return $out;
-    }
-    for (def r in $box.from.row..($box.to2.row + 1)) {
-        for (def c in $box.from.col..($box.to2.col + 1)) {
-            $out[] = cellKey($from.sheetName, Ref{row: $r, col: $c});
+    for (def r in $lines) {
+        def slot as int init slotFrom($book.sheets[$which].cellRows[$r].cols, $reach.box.from.col);
+        while ($slot < len($book.sheets[$which].cellRows[$r].cols) and
+            $book.sheets[$which].cellRows[$r].cols[$slot] <= $reach.box.to2.col) {
+            if (isFormula($book.sheets[$which].cellRows[$r].values[$slot])) {
+                $out[] = cellId($which, $r, $book.sheets[$which].cellRows[$r].cols[$slot]);
+            }
+            $slot = $slot + 1;
         }
     }
     return $out;
+}
+
+/**
+ * Where a row's cells from a column on begin.
+ *
+ * @param cols {list of int} the row's columns, in order
+ * @param col {int} the first column wanted
+ * @return {int} the position, `len(cols)` when the row ends before it
+ */
+func slotFrom(cols as list of int, col as int) {
+    def slot as int init cellSlot($cols, $col);
+    if ($slot < 0) {
+        return -1 - $slot;
+    }
+    return $slot;
 }
 
 /**
@@ -880,28 +785,20 @@ func spanKeys(body as string, sheetName as string) {
  * this path. Passing the `Scope` itself is free, because nothing in the
  * callee binds its fields.
  *
- * A sheet that is not there reads as empty rather than failing; the callers
- * check `hasSheet` first where a missing sheet is a `#REF!`.
- *
  * @param book {Workbook} the workbook every reference reads from
- * @param sheetName {string} the sheet to read from
+ * @param which {int} the index of the sheet to read from
  * @param at {Ref} the cell
  * @return {Value} the cell's value, or empty when it holds nothing
  */
-func cellInScope(book as Workbook, sheetName as string, at as Ref) {
-    for (def i in 0..len($book.sheets)) {
-        if ($book.sheets[$i].name == $sheetName) {
-            if (not maps.has($book.sheets[$i].cellRows, $at.row)) {
-                return Value.Empty;
-            }
-            def slot as int init cellSlot($book.sheets[$i].cellRows[$at.row].cols, $at.col);
-            if ($slot < 0) {
-                return Value.Empty;
-            }
-            return $book.sheets[$i].cellRows[$at.row].values[$slot];
-        }
+func cellInScope(book as Workbook, which as int, at as Ref) {
+    if (not maps.has($book.sheets[$which].cellRows, $at.row)) {
+        return Value.Empty;
     }
-    return Value.Empty;
+    def slot as int init cellSlot($book.sheets[$which].cellRows[$at.row].cols, $at.col);
+    if ($slot < 0) {
+        return Value.Empty;
+    }
+    return $book.sheets[$which].cellRows[$at.row].values[$slot];
 }
 
 /**
@@ -919,39 +816,41 @@ func spanValues(body as string, book as Workbook, scope as Scope) {
         $out[] = evalCellRef($body, $book, $scope);
         return $out;
     }
-    def leftHalf as string init $body[..$colon];
-    def rightHalf as string init $body[$colon + 1..len($body)];
-    def halves as list of string init splitSheetRef($leftHalf);
-    def sheetName as string init $halves[0];
-    if ($sheetName == "") {
-        $sheetName = $scope.sheetName;
+    # Each of the refusals below returns the error as the span's only value, so
+    # an aggregate over it propagates the error the way it would for any other
+    # bad operand. Returning an empty span instead would make `SUM` answer 0,
+    # and a plausible wrong number is worse than an error.
+    def reach as Reach init rangeReach($body, $scope.sheetName);
+    def which as int init -1;
+    if ($reach.ok) {
+        $which = sheetIndexIgnoringCase($book, $reach.sheetName);
     }
-    # Each of the three refusals below returns the error as the span's only
-    # value, so an aggregate over it propagates the error the way it would for
-    # any other bad operand. Returning an empty span instead would make
-    # `SUM` answer 0, and a plausible wrong number is worse than an error.
-    if (not hasSheet($book, $sheetName)) {
+    if ($which < 0) {
         $out[] = Value.Err{code: ERR_REF};
         return $out;
     }
-    def box as Area init Area{from: Ref{row: 0, col: 0}, to2: Ref{row: 0, col: 0}};
-    def ok as bool init true;
-    try {
-        $box = area(parseRef($halves[1]), parseRef(splitSheetRef($rightHalf)[1]));
-    } catch (e) {
-        $ok = false;
-    }
-    if (not $ok) {
-        $out[] = Value.Err{code: ERR_REF};
-        return $out;
-    }
-    if (areaSize($box) > MAX_RANGE_CELLS) {
+    if (areaSize($reach.box) > MAX_RANGE_CELLS) {
         $out[] = Value.Err{code: ERR_NUM};
         return $out;
     }
-    for (def r in $box.from.row..($box.to2.row + 1)) {
-        for (def c in $box.from.col..($box.to2.col + 1)) {
-            $out[] = evalCellAt($sheetName, Ref{row: $r, col: $c}, $book, $scope);
+    def first as int init $reach.box.from.col;
+    def last as int init $reach.box.to2.col;
+    for (def r in $reach.box.from.row..($reach.box.to2.row + 1)) {
+        if (not maps.has($book.sheets[$which].cellRows, $r)) {
+            for (def c in $first..($last + 1)) {
+                $out[] = Value.Empty;
+            }
+            continue;
+        }
+        def slot as int init slotFrom($book.sheets[$which].cellRows[$r].cols, $first);
+        def held as int init len($book.sheets[$which].cellRows[$r].cols);
+        for (def c in $first..($last + 1)) {
+            if ($slot >= $held or $book.sheets[$which].cellRows[$r].cols[$slot] != $c) {
+                $out[] = Value.Empty;
+                continue;
+            }
+            $out[] = evalCellAt($which, Ref{row: $r, col: $c}, $book, $scope);
+            $slot = $slot + 1;
         }
     }
     return $out;
@@ -966,22 +865,33 @@ func spanValues(body as string, book as Workbook, scope as Scope) {
 export def const MAX_RANGE_CELLS as int init 1000000;
 
 /**
+ * How many cells the ranges and references of one formula may cover together.
+ *
+ * Counted with repeats before any of them is read: a formula has room for some
+ * 250 ranges. A formula past this is `#NUM!`.
+ */
+export def const MAX_FORMULA_CELLS as int init 2000000;
+
+/**
  * Work out one cell of a sheet by reference, following a formula.
  *
- * @param sheetName {string} the sheet
+ * A cell already being evaluated is a cycle.
+ *
+ * @param which {int} the index of the sheet
  * @param at {Ref} the cell
  * @param book {Workbook} the workbook every reference reads from
  * @param scope {Scope} what it can see
  * @return {Value} the value
  */
-func evalCellAt(sheetName as string, at as Ref, book as Workbook, scope as Scope) {
-    def key as string init cellKey($sheetName, $at);
-    if (maps.has($scope.visiting, $key)) {
-        return Value.Err{code: ERR_CIRCULAR};
-    }
-    def v as Value init cellInScope($book, $sheetName, $at);
+func evalCellAt(which as int, at as Ref, book as Workbook, scope as Scope) {
+    def v as Value init cellInScope($book, $which, $at);
     match ($v) {
         when Formula(f) {
+            def sheetName as string init $book.sheets[$which].name;
+            def key as string init cellKey($sheetName, $at);
+            if (maps.has($scope.visiting, $key)) {
+                return Value.Err{code: ERR_CIRCULAR};
+            }
             def inner as map of string to bool init $scope.visiting;
             $inner[$key] = true;
             return evalNested($f.source, $sheetName, $inner, $book, $scope);
@@ -1050,7 +960,7 @@ func evalBinary(symbol as string, parts as list of Expr, book as Workbook, scope
         return $right;
     }
     if ($symbol == "&") {
-        return grownText(asString($left) + asString($right));
+        return grownText(formulaText($left) + formulaText($right));
     }
     if (precedenceOf($symbol) == 1) {
         return compareValues($symbol, $left, $right);
