@@ -122,6 +122,33 @@ export func isPlain(st as Style) as bool {
 }
 
 /**
+ * A style as a map key: two styles have the same key exactly when they are equal.
+ *
+ * @param st {Style} the style
+ * @return {string} the key
+ */
+func styleKey(st as Style) {
+    # The free text goes last, the first of the two behind its length.
+    return strings.join(
+        [
+            convert.toString($st.bold),
+            convert.toString($st.italic),
+            convert.toString($st.underline),
+            convert.toString($st.wrap),
+            convert.toString($st.fontSize),
+            alignToOoxml($st.align),
+            valignToOoxml($st.valign),
+            borderToOoxml($st.border),
+            $st.colour,
+            $st.background,
+            convert.toString(len($st.fontName)),
+            $st.fontName,
+            $st.format
+        ],
+        "|");
+}
+
+/**
  * The same style, bold or not.
  *
  * @param st {Style} the style

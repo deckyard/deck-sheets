@@ -323,14 +323,16 @@ func closingQuote(src as bytes, quote as int, limit as int) {
  */
 func nextQuote(src as bytes, from as int, limit as int) {
     def double as int init indexOfByte($src, DQUOTE_PROBE, $from, $limit);
-    def single as int init indexOfByte($src, SQUOTE_PROBE, $from, $limit);
-    if ($double < 0) {
+    # Only what comes before the double quote can be nearer.
+    def bound as int init $limit;
+    if ($double >= 0) {
+        $bound = $double;
+    }
+    def single as int init indexOfByte($src, SQUOTE_PROBE, $from, $bound);
+    if ($single >= 0) {
         return $single;
     }
-    if ($single < 0) {
-        return $double;
-    }
-    return math.min($double, $single);
+    return $double;
 }
 
 /**
@@ -742,17 +744,24 @@ func textOnly(raw as string) {
 func nodeAttr(src as bytes, node as Node, name as string) {
     def probe as bytes init probeOf($name);
     def at as int init $node.start + 1;
+    # No quoted value is open at this offset, and none before it matters.
+    def plain as int init $node.start;
     while ($at < $node.openEnd) {
         def found as int init indexOfByte($src, $probe, $at, $node.openEnd);
         if ($found < 0) {
             return "";
         }
+        $at = $found + 1;
         def after as int init skipSpaceBytes($src, $found + len($probe), $node.openEnd);
-        if (isAttrStart($src, $found) and isEquals($src, $after, $node.openEnd) and
-            not isQuotedAt($src, $node.start, $found)) {
+        if (not isAttrStart($src, $found) or not isEquals($src, $after, $node.openEnd)) {
+            continue;
+        }
+        $plain = afterQuotes($src, $plain, $found, $node.openEnd);
+        if ($plain <= $found) {
             return attrValueAt($src, $after + 1, $node.openEnd);
         }
-        $at = $found + 1;
+        # The match is text inside a value: the search goes on behind it.
+        $at = $plain;
     }
     return "";
 }
@@ -776,26 +785,31 @@ func isAttrStart(src as bytes, at as int) {
 }
 
 /**
- * Whether an offset inside an open tag is part of a quoted value.
+ * Where the quoted values that open before an offset have all closed.
  *
  * A value may hold what looks like another attribute: a sheet named
  * `x state='hidden'`, a formula with ` value=5` in a string.
  *
  * @param src {bytes} the whole document
- * @param from {int} the offset of the tag's `<`
+ * @param from {int} an offset in the tag at which no value is open
  * @param at {int} the offset to test
- * @return {bool} whether a quote opened before it is still open there
+ * @param limit {int} where the tag ends
+ * @return {int} `at` when no value is open there, else the offset just past
+ *   the value it is in, `limit + 1` when that never closes
  */
-func isQuotedAt(src as bytes, from as int, at as int) {
+func afterQuotes(src as bytes, from as int, at as int, limit as int) {
     def quote as int init nextQuote($src, $from, $at);
     while ($quote >= 0) {
-        def close as int init closingQuote($src, $quote, $at);
+        def close as int init closingQuote($src, $quote, $limit);
         if ($close < 0) {
-            return true;
+            return $limit + 1;
+        }
+        if ($close >= $at) {
+            return $close + 1;
         }
         $quote = nextQuote($src, $close + 1, $at);
     }
-    return false;
+    return $at;
 }
 
 /**

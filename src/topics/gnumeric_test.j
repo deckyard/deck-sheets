@@ -448,3 +448,27 @@ func testAGnumericStringIsKeptAsItStands() {
     testing.assertEqual(cell($back, "A1"), text("  a b "));
     testing.assertEqual(cell($back, "B1"), text("=1+1"));
 }
+
+func testAGnumericColourIsHexadecimalOrNone() {
+    testing.assertEqual(gnumericColour("CCCC:0:0", "000000"), "CC0000");
+    testing.assertEqual(gnumericColour(' ab:FFFF:1 ', "000000"), "00FF00");
+    for (def bad in ['">xx:<hxx:1>xx', "12345:0:0", ":0:0", "0:0", "-1:FFFF:0"]) {
+        testing.assertEqual(gnumericColour($bad, "000000"), "");
+    }
+}
+
+func testAGnumericBooleanIsTrueOrFalse() {
+    def s as Sheet init gnumericCells('<gnm:Cell Row="0" Col="0" ValueType="20">TRUE</gnm:Cell>' +
+        '<gnm:Cell Row="0" Col="1" ValueType="20">false</gnm:Cell>' +
+        '<gnm:Cell Row="0" Col="2" ValueType="20">2</gnm:Cell>');
+    testing.assertEqual(row($s, 0), [boolean(true), boolean(false), text("2")]);
+}
+
+func testTwoGnumericSheetsOfOneNameAreRefused() {
+    def one as string init '<gnm:Sheet><gnm:Name>A</gnm:Name><gnm:Cells/></gnm:Sheet>';
+    def raw as bytes init encoding.encode(
+        "utf-8",
+        '<gnm:Workbook xmlns:gnm="http://www.gnumeric.org/v10.dtd"><gnm:Sheets>' + $one + $one +
+            "</gnm:Sheets></gnm:Workbook>");
+    testing.assertEqual(readErrorKind($raw, Format.Gnumeric), ERROR_KIND);
+}

@@ -28,6 +28,7 @@ use time;
 use xml;
 use maps;
 use binary;
+use task;
 
 include "topics/core_test.j";
 include "topics/address_test.j";

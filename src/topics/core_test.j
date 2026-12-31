@@ -113,3 +113,19 @@ func testXmlUnescapeNormalisesLineEnds() {
     testing.assertEqual(xmlUnescape("a&#13;\nb"), "a\r\nb");
     testing.assertEqual(xmlUnescape("a &amp;\r\nb"), "a &\nb");
 }
+
+/**
+ * The kind of error reading a file raises.
+ *
+ * @param raw {bytes} the file
+ * @param kind {Format} the format to read it as
+ * @return {string} the error's kind, or `""` when the file reads
+ */
+func readErrorKind(raw as bytes, kind as Format) {
+    try {
+        readFormat($raw, $kind);
+    } catch (e) {
+        return $e.kind;
+    }
+    return "";
+}

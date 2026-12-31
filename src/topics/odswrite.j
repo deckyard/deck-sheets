@@ -33,15 +33,14 @@ def const DATETIME_STYLE as string init "ceDateTime";
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the `.ods` file
- * @throws {Error} kind "sheets" when the workbook has no sheets, or holds a
- *   character XML cannot carry
+ * @throws {Error} kind "sheets" when the workbook has no sheets, two sheet
+ *   names equal ignoring case, or a character XML cannot carry; kind "limit"
+ *   when more than `MAX_DENSE_CELLS` cells of a sheet are styled
  * @example
  *   fs.writeBytes("out.ods", writeOds($wb));
  */
 export func writeOds(wb as Workbook) {
-    if (len($wb.sheets) == 0) {
-        fail("cannot write a workbook with no sheets");
-    }
+    checkWritable($wb);
     # A frozen pane is view state, which ODF keeps in settings.xml; the part
     # is only written when a sheet has one.
     def settings as string init odsSettings($wb);
@@ -546,13 +545,22 @@ func odsTableMarkup(s as Sheet, sheetIndex as int) {
         $width = math.max($width, $c + 1);
     }
     $parts[] = odsColumnsMarkup($s.layout, $width, $sheetIndex);
-    # One row of the sheet is pulled out once and read from the list, rather
-    # than asking the sheet for each cell: `cellAt` per cell would be a lookup
-    # per cell where this is one pass.
-    def lines as list of list of Value init rows($s);
-    for (def r in 0..len($lines)) {
-        $parts[] = odsRowMarkup($lines[$r], styleNamesForRow($s, $r, $sheetIndex));
+    def lines as list of SheetLine init sheetLines($s);
+    def next as int init 0;
+    for (def i in 0..len($lines)) {
+        $parts[] = odsBlankRows($lines[$i].row - $next, $s.colCount);
+        def names as list of string init [];
+        for (def index in $lines[$i].styles) {
+            if ($index <= 0 or $index >= len($s.styles)) {
+                $names[] = "";
+            } else {
+                $names[] = odsStyleName($sheetIndex, $index);
+            }
+        }
+        $parts[] = odsRowMarkup($lines[$i], $names, $s.colCount);
+        $next = $lines[$i].row + 1;
     }
+    $parts[] = odsBlankRows($s.rowCount - $next, $s.colCount);
     $parts[] = tagClose("table:table");
     return strings.join($parts, "");
 }
@@ -560,86 +568,55 @@ func odsTableMarkup(s as Sheet, sheetIndex as int) {
 /**
  * One row as a `<table:table-row>`.
  *
- * Runs of empty cells are re-compressed into `table:number-columns-repeated`
- * rather than written out one by one. An uncompressed row is valid but a
+ * The columns between the cells are written as one element with a
+ * `table:number-columns-repeated`. An uncompressed row is valid but a
  * sheet with a few scattered cells would grow to the size of its bounding
- * box, which is what the encoding exists to avoid.
+ * box, which is what the encoding exists to avoid. A styled blank is written
+ * by itself, or the run would carry its style across every cell it covers.
  *
- * @param line {list of Value} the row's values, left to right
- * @param styleNames {list of string} each column's cell style, "" for none
+ * @param line {SheetLine} the row's cells and styled blanks
+ * @param styleNames {list of string} each cell's style, `""` for none
+ * @param width {int} how many columns the table has
  * @return {string} the row element
  */
-func odsRowMarkup(line as list of Value, styleNames as list of string) {
+func odsRowMarkup(line as SheetLine, styleNames as list of string, width as int) {
     def parts as list of string init [];
     $parts[] = tagOpen("table:table-row");
-    def col as int init 0;
-    while ($col < len($line)) {
-        def styleName as string init "";
-        if ($col < len($styleNames)) {
-            $styleName = $styleNames[$col];
+    def next as int init 0;
+    for (def i in 0..len($line.cols)) {
+        if (isEmpty($line.values[$i]) and $styleNames[$i] == "") {
+            continue;
         }
-        if (isEmpty($line[$col]) and $styleName == "") {
-            def run as int init emptyUnstyledRun($line, $styleNames, $col);
-            $parts[] = odsEmptyCells($run);
-            $col = $col + $run;
-        } else {
-            $parts[] = odsCellMarkup($line[$col], $styleName);
-            $col = $col + 1;
+        if ($line.cols[$i] > $next) {
+            $parts[] = odsEmptyCells($line.cols[$i] - $next);
         }
+        $parts[] = odsCellMarkup($line.values[$i], $styleNames[$i]);
+        $next = $line.cols[$i] + 1;
+    }
+    if ($width > $next) {
+        $parts[] = odsEmptyCells($width - $next);
     }
     $parts[] = tagClose("table:table-row");
     return strings.join($parts, "");
 }
 
 /**
- * The style name each cell of a row points at.
+ * A run of rows with nothing in them, as one element.
  *
- * Returned as a list so the row builder is handed everything it needs and
- * does not reach back into the sheet per cell.
- *
- * @param s {Sheet} the sheet
- * @param row {int} the zero-based row index
- * @param sheetIndex {int} the sheet's position
- * @return {list of string} one name per column, `""` where the style is the
- *   default
+ * @param run {int} how many rows the run covers
+ * @param width {int} how many columns the table has
+ * @return {string} the row element, or `""` for no rows
  */
-func styleNamesForRow(s as Sheet, row as int, sheetIndex as int) {
-    def out as list of string init [];
-    def indices as list of int init rowStyleIndices($s, $row);
-    for (def c in 0..$s.colCount) {
-        def index as int init $indices[$c];
-        if ($index <= 0 or $index >= len($s.styles)) {
-            $out[] = "";
-            continue;
-        }
-        $out[] = odsStyleName($sheetIndex, $index);
-    }
-    return $out;
-}
-
-/**
- * How many cells run empty *and* unstyled from a position.
- *
- * A styled blank cell cannot join a repeated run, because the run would carry
- * its style across every cell it covers.
- *
- * @param line {list of Value} the row's values
- * @param styleNames {list of string} the row's style names
- * @param col {int} where the run starts
- * @return {int} the run's length, at least 1
- */
-func emptyUnstyledRun(line as list of Value, styleNames as list of string, col as int) {
-    def run as int init 0;
-    def at as int init $col;
-    while ($at < len($line) and isEmpty($line[$at]) and
-        ($at >= len($styleNames) or $styleNames[$at] == "")) {
-        $run = $run + 1;
-        $at = $at + 1;
-    }
+func odsBlankRows(run as int, width as int) {
     if ($run < 1) {
-        return 1;
+        return "";
     }
-    return $run;
+    def attrs as map of string to string init {};
+    if ($run > 1) {
+        $attrs["table:number-rows-repeated"] = convert.toString($run);
+    }
+    return tagOpenWith("table:table-row", $attrs) + odsEmptyCells(math.max($width, 1)) +
+        tagClose("table:table-row");
 }
 
 /**
@@ -843,7 +820,8 @@ func formulaValueAttrs(attrs as map of string to string, cached as string) {
  * @return {string} the attribute value
  */
 func numberAttr(amount as float) {
-    if ($amount == math.floor($amount) and math.abs($amount) < 1e15) {
+    # The magnitude first: past 2^63 `math.floor` has no int to give.
+    if (math.abs($amount) < 1e15 and $amount == math.floor($amount)) {
         return convert.toString(math.trunc($amount));
     }
     return convert.toString($amount);

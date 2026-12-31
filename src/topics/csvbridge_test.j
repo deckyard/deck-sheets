@@ -111,3 +111,23 @@ func testAByteOrderMarkIsNotPartOfTheFirstField() {
     def s as Sheet init readCsv("\uFEFFa,1\n", true).sheets[0];
     testing.assertEqual(rows($s), [[text("a"), number(1.0)]]);
 }
+
+func readARecordPastTheGrid() {
+    readCsv(strings.replicate("1,", MAX_COLUMN + 1) + "1", false);
+}
+
+func testARecordWiderThanTheGridIsRefused() {
+    testing.assertThrows("readARecordPastTheGrid", ERROR_KIND);
+    def fits as Workbook init readCsv(strings.replicate("1,", MAX_COLUMN) + "1", false);
+    testing.assertEqual($fits.sheets[0].colCount, MAX_COLUMN + 1);
+}
+
+func testACancelledReadIsNotAMalformedText() {
+    def body as string init strings.replicate("a,b,c,d,e,f,g,h\n", 200000);
+    def reading as task of string init spawn {
+        return readErrorKind(encoding.encode("utf-8", $body), Format.Csv);
+    };
+    time.sleep(time.fromMilliseconds(50));
+    task.cancel($reading);
+    testing.assertEqual(task.wait($reading), "cancelled");
+}

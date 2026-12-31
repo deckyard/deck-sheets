@@ -715,3 +715,82 @@ func testAFormulasCachedResultIsTheTypedValue() {
     testing.assertEqual(cell($s, "B1"), formula("TRUE()", asString(boolean(true))));
     testing.assertEqual(cell($s, "C1"), formula("1/0", "#DIV/0!"));
 }
+
+func testARowOfRepeatedCellsStopsAtTheGridsEdge() {
+    # Four of these fill the row; the others stand for cells off the grid.
+    def cells as string init strings.replicate(
+        strings.replace(
+            ODS_ONE,
+            "<table:table-cell ",
+            '<table:table-cell table:number-columns-repeated="4096" '),
+        400);
+    def s as Sheet init readOdsContent(odsDocument('<table:table table:name="S">' +
+        "<table:table-row>" + $cells + "</table:table-row></table:table>")).sheets[0];
+    testing.assertEqual($s.colCount, MAX_COLUMN + 1);
+    testing.assertEqual(cellCount($s), MAX_COLUMN + 1);
+    testing.assertEqual(
+        onGridBlock(MAX_ROW, MAX_COLUMN - 1, Ref{row: 9, col: 9}),
+        Ref{row: 1, col: 2});
+    testing.assertEqual(onGridBlock(MAX_ROW + 5, 0, Ref{row: 9, col: 9}), Ref{row: 0, col: 9});
+}
+
+func readARowPastTheCellCap() {
+    def row as Node init rootNode(encoding.encode("utf-8", "<r>" + ODS_ONE + "</r>"));
+    def src as bytes init encoding.encode("utf-8", "<r>" + ODS_ONE + "</r>");
+    readOdsRowCells($src, $row, 0, 2, CellBudget{name: "S", count: MAX_SHEET_CELLS - 1});
+}
+
+func testTheCellCapIsCheckedInsideARow() {
+    testing.assertThrows("readARowPastTheCellCap", "limit");
+}
+
+func testDeepInlineTextIsBounded() {
+    def deep as string init strings.replicate("<text:span>", 20000) + "x" +
+        strings.replicate("</text:span>", 20000);
+    testing.assertEqual(
+        readErrorKind(
+            zip([
+                member(
+                    "content.xml",
+                    odsOneRow('<table:table-cell office:value-type="string"><text:p>' +
+                        $deep + "</text:p></table:table-cell>"))
+            ]),
+            Format.Ods),
+        "limit");
+    # Many elements side by side are no nesting, and a comment opens nothing.
+    def wide as string init strings.replicate("<text:span>a</text:span><text:s/><!-- <b> -->", 300);
+    def s as Sheet init odsRowsSheet("<table:table-row>" +
+        '<table:table-cell office:value-type="string"><text:p>' + $wide +
+        "</text:p></table:table-cell></table:table-row>");
+    testing.assertEqual(asString(cell($s, "A1")), strings.replicate("a ", 300));
+}
+
+func testAValueNoIntHoldsFallsBackLikeAnyOther() {
+    def s as Sheet init odsRowsSheet('<table:table-row>' +
+        '<table:table-cell office:value-type="time" ' +
+        'office:time-value="PT99999999999999999999H"><text:p>long</text:p></table:table-cell>' +
+        '<table:table-cell office:value-type="time" office:time-value="PT' +
+        strings.replicate("999999999999S", 3) + '"><text:p>sum</text:p></table:table-cell>' +
+        "</table:table-row>");
+    testing.assertEqual(cell($s, "A1"), text("long"));
+    testing.assertEqual(cell($s, "B1"), text("sum"));
+    testing.assertEqual(odsLengthCharacters("1e300cm"), -1.0);
+    testing.assertEqual(odsLengthCharacters("105pt"), 20.0);
+}
+
+func testAnUnreadableOdsBooleanIsItsText() {
+    def s as Sheet init odsRowsSheet('<table:table-row>' +
+        '<table:table-cell office:value-type="boolean" ' +
+        'office:boolean-value="2"><text:p>maybe</text:p></table:table-cell>' +
+        '<table:table-cell office:value-type="boolean" office:boolean-value="false">' +
+        "<text:p>no</text:p></table:table-cell></table:table-row>");
+    testing.assertEqual(cell($s, "A1"), text("maybe"));
+    testing.assertEqual(cell($s, "B1"), boolean(false));
+}
+
+func testTwoTablesOfOneNameAreRefused() {
+    def table as string init '<table:table table:name="A"><table:table-row>' + ODS_ONE +
+        "</table:table-row></table:table>";
+    def raw as bytes init zip([member("content.xml", odsDocument($table + $table))]);
+    testing.assertEqual(readErrorKind($raw, Format.Ods), ERROR_KIND);
+}

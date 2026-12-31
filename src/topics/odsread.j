@@ -45,7 +45,9 @@ def const MAX_BLOCK_CELLS as int init 65536;
  *
  * @param raw {bytes} the `.ods` file
  * @return {Workbook} the workbook
- * @throws {Error} kind "sheets" when the container or its content is unreadable
+ * @throws {Error} kind "sheets" when the container or its content is unreadable,
+ *   or two sheets have one name; kind "limit" when it holds more cells or text
+ *   than a whole read keeps in memory
  * @example
  *   def wb as Workbook init readOds(fs.readBytes("sales.ods"));
  */
@@ -266,10 +268,16 @@ func readOdsDocument(content as bytes, extra as map of string to string) {
     def styles as map of string to Style init readOdsStyles($content, $root, $extra);
     def widths as map of string to float init readOdsColumnWidthStyles($content, $root);
     def sheets as list of Sheet init [];
+    def names as map of string to bool init {};
+    def load as WorkbookLoad init WorkbookLoad{cells: 0, styled: 0, text: 0};
     def child as Node init nextChild($content, $spreadsheet.openEnd, $spreadsheet.innerEnd);
     while (isNode($child)) {
         if (localName($child.name) == "table") {
-            $sheets[] = readOdsTable($content, $child, len($sheets), $styles, $widths);
+            def one as Sheet init readOdsTable($content, $child, len($sheets), $styles, $widths);
+            checkNewName($names, $one.name);
+            $names[$one.name] = true;
+            $load = loadWith($load, $one);
+            $sheets[] = $one;
         }
         $child = nextChild($content, $child.end, $spreadsheet.innerEnd);
     }
@@ -538,7 +546,9 @@ def struct RowStyles {
  * @param runLength {int} how many identical rows this element stands for
  * @param styles {map of string to Style} the document's cell styles by name
  * @param columnStyles {list of string} each column's default style name
+ * @param budget {CellBudget} the sheet and its styled cells so far
  * @return {RowStyles} the styles the row places
+ * @throws {Error} kind "limit" when the sheet styles more than `MAX_SHEET_CELLS`
  */
 func readOdsRowStyles(
     src as bytes,
@@ -546,11 +556,12 @@ func readOdsRowStyles(
     rowIndex as int,
     runLength as int,
     styles as map of string to Style,
-    columnStyles as list of string) {
+    columnStyles as list of string,
+    budget as CellBudget) {
     def out as RowStyles init RowStyles{styles: [], own: false};
     def colIndex as int init 0;
     def cellNode as Node init nextChild($src, $row.openEnd, $row.innerEnd);
-    while (isNode($cellNode)) {
+    while (isNode($cellNode) and $colIndex <= MAX_COLUMN) {
         def span as int init odsCellSpan($src, $cellNode);
         if ($span > 0) {
             def named as string init nodeAttr($src, $cellNode, "style-name");
@@ -564,6 +575,7 @@ func readOdsRowStyles(
             for (def one in styledBlock($st, $rowIndex, $colIndex, $runLength, $span)) {
                 $out.styles[] = $one;
             }
+            checkSheetCells($budget.name, $budget.count + len($out.styles));
             $colIndex = $colIndex + $span;
         }
         $cellNode = nextChild($src, $cellNode.end, $row.innerEnd);
@@ -669,7 +681,7 @@ func styledBlock(st as Style, rowIndex as int, colIndex as int, rowSpan as int, 
     if (isPlain($st)) {
         return $out;
     }
-    def size as Ref init clampedBlock($rowSpan, $colSpan);
+    def size as Ref init onGridBlock($rowIndex, $colIndex, clampedBlock($rowSpan, $colSpan));
     for (def r in 0..$size.row) {
         for (def c in 0..$size.col) {
             $out[] = Styled{at: Ref{row: $rowIndex + $r, col: $colIndex + $c}, style: $st};
@@ -783,14 +795,20 @@ func readOdsTable(
                 $child,
                 "number-rows-repeated",
                 MAX_ROW + 1);
-            def cells as list of Placed init readOdsRowCells($src, $child, $rowIndex, $runLength);
+            def cells as list of Placed init readOdsRowCells(
+                $src,
+                $child,
+                $rowIndex,
+                $runLength,
+                CellBudget{name: $name, count: len($placed)});
             def looks as RowStyles init readOdsRowStyles(
                 $src,
                 $child,
                 $rowIndex,
                 $runLength,
                 $styles,
-                $columnStyles);
+                $columnStyles,
+                CellBudget{name: $name, count: len($styled)});
             for (def st in $looks.styles) {
                 $styled[] = $st;
             }
@@ -801,10 +819,6 @@ func readOdsTable(
                 $placed[] = $p;
             }
             $rowIndex = $rowIndex + $runLength;
-            # Checked here as well as in sheetFrom so that a file built to
-            # amplify stops being read at the cap rather than after it.
-            checkSheetCells($name, len($placed));
-            checkSheetCells($name, len($styled));
         }
         $child = nextChild($src, $child.end, $table.innerEnd);
     }
@@ -868,6 +882,10 @@ func odsLengthCharacters(raw as string) {
             try {
                 $points = convert.toFloat($body[..len($body) - 2]) * convert.toFloat($unit[1]);
             } catch (e) {
+                return -1.0;
+            }
+            # Compared before the rounding too, which needs a value an int holds.
+            if ($points / POINTS_PER_CHARACTER > MAX_COLUMN_WIDTH + 1.0 or $points < 0.0) {
                 return -1.0;
             }
             def width as float init math.round($points / POINTS_PER_CHARACTER * 256.0) / 256.0;
@@ -1017,6 +1035,35 @@ func clampedBlock(rowSpan as int, colSpan as int) {
 }
 
 /**
+ * A block cut to what the grid has room for.
+ *
+ * @param rowIndex {int} the block's first row
+ * @param colIndex {int} the block's first column
+ * @param size {Ref} the block's rows and columns
+ * @return {Ref} the rows and columns on the grid, 0 when the block starts off it
+ */
+func onGridBlock(rowIndex as int, colIndex as int, size as Ref) {
+    return Ref{
+        row: math.max(math.min($size.row, MAX_ROW + 1 - $rowIndex), 0),
+        col: math.max(math.min($size.col, MAX_COLUMN + 1 - $colIndex), 0)
+    };
+}
+
+/**
+ * How many cells a sheet has taken before a row is read.
+ *
+ * A row may hold any number of elements that each stand for thousands of
+ * cells, so the count goes into the row and is checked after every element.
+ *
+ * @field name {string} the sheet name, for the message
+ * @field count {int} the cells so far
+ */
+def struct CellBudget {
+    name as string,
+    count as int
+};
+
+/**
  * The cells one `<table:table-row>` holds.
  *
  * Returns the row's own cells rather than taking the sheet, so that a sheet's
@@ -1036,19 +1083,27 @@ func clampedBlock(rowSpan as int, colSpan as int) {
  * @param row {Node} the row element
  * @param rowIndex {int} the row's zero-based index
  * @param runLength {int} how many identical rows this element stands for
+ * @param budget {CellBudget} the sheet and its cells so far
  * @return {list of Placed} the cells the row puts on the sheet
+ * @throws {Error} kind "limit" when the sheet holds more than `MAX_SHEET_CELLS`
  */
-func readOdsRowCells(src as bytes, row as Node, rowIndex as int, runLength as int) {
+func readOdsRowCells(
+    src as bytes,
+    row as Node,
+    rowIndex as int,
+    runLength as int,
+    budget as CellBudget) {
     def out as list of Placed init [];
     def colIndex as int init 0;
     def cellNode as Node init nextChild($src, $row.openEnd, $row.innerEnd);
-    while (isNode($cellNode)) {
+    while (isNode($cellNode) and $colIndex <= MAX_COLUMN) {
         def span as int init odsCellSpan($src, $cellNode);
         if ($span > 0) {
             def v as Value init odsCellValue($src, $cellNode);
             for (def p in placedBlock($v, $rowIndex, $colIndex, $runLength, $span)) {
                 $out[] = $p;
             }
+            checkSheetCells($budget.name, $budget.count + len($out));
             $colIndex = $colIndex + $span;
         }
         $cellNode = nextChild($src, $cellNode.end, $row.innerEnd);
@@ -1095,7 +1150,7 @@ func placedBlock(v as Value, rowIndex as int, colIndex as int, rowSpan as int, c
     if (isEmpty($v)) {
         return $out;
     }
-    def size as Ref init clampedBlock($rowSpan, $colSpan);
+    def size as Ref init onGridBlock($rowIndex, $colIndex, clampedBlock($rowSpan, $colSpan));
     for (def r in 0..$size.row) {
         for (def c in 0..$size.col) {
             $out[] = Placed{at: Ref{row: $rowIndex + $r, col: $colIndex + $c}, value: $v};
@@ -1185,7 +1240,11 @@ func odsBoolean(src as bytes, cellNode as Node, displayed as string) {
     if ($raw == "") {
         return odsUntyped($displayed);
     }
-    return Value.Bool{flag: strings.lower(strings.trim($raw)) == "true"};
+    match (strings.lower(strings.trim($raw))) {
+        when "true" { return Value.Bool{flag: true}; }
+        when "false" { return Value.Bool{flag: false}; }
+        else { return Value.Text{body: $displayed}; }
+    }
 }
 
 /**
@@ -1244,7 +1303,8 @@ func odsTime(src as bytes, cellNode as Node, displayed as string) {
  * days is not a time of day and is refused.
  *
  * @param raw {string} the duration
- * @return {int} the seconds, or `-1` when the text is not a time duration
+ * @return {int} the seconds, or `-1` when the text is not a time duration or
+ *   is past `MAX_DURATION`
  */
 func parseOdsDuration(raw as string) {
     def body as string init strings.trim($raw);
@@ -1267,7 +1327,7 @@ func parseOdsDuration(raw as string) {
         }
         $digits = "";
         def step as int init durationStep($amount, $ch);
-        if ($step < 0) {
+        if ($step < 0 or $seconds + $step > MAX_DURATION) {
             return -1;
         }
         $seconds = $seconds + $step;
@@ -1275,14 +1335,21 @@ func parseOdsDuration(raw as string) {
     return $seconds;
 }
 
+/** The longest duration read as a time, in seconds: over 30 000 years. */
+def const MAX_DURATION as int init 1000000000000;
+
 /**
  * How many seconds one component of a duration contributes.
  *
  * @param amount {float} the component's value
  * @param unit {string} the component's unit letter
- * @return {int} the seconds, or `-1` when the unit is not a time unit
+ * @return {int} the seconds, or `-1` when the unit is not a time unit or the
+ *   value is past `MAX_DURATION`
  */
 func durationStep(amount as float, unit as string) {
+    if ($amount > convert.toFloat(MAX_DURATION)) {
+        return -1;
+    }
     match (strings.upper($unit)) {
         when "H" { return math.round($amount * 3600.0); }
         when "M" { return math.round($amount * 60.0); }
@@ -1358,11 +1425,44 @@ func odsCellText(src as bytes, cellNode as Node) {
     def child as Node init nextChild($src, $cellNode.openEnd, $cellNode.innerEnd);
     while (isNode($child)) {
         if (localName($child.name) == "p") {
+            checkInlineDepth($src, $child.openEnd, $child.innerEnd);
             $lines[] = odsParagraphText($src, $child);
         }
         $child = nextChild($src, $child.end, $cellNode.innerEnd);
     }
     return strings.join($lines, "\n");
+}
+
+/**
+ * Refuse a paragraph whose inline elements nest too deep.
+ *
+ * One pass over the tags before the recursive read, in which every level
+ * searches the paragraph for its own end.
+ *
+ * @param src {bytes} the document
+ * @param from {int} where the paragraph's content starts
+ * @param limit {int} where it ends
+ * @throws {Error} kind "limit" when elements nest past `MAX_NESTING`
+ */
+func checkInlineDepth(src as bytes, from as int, limit as int) {
+    def depth as int init 0;
+    def lt as int init indexOfByte($src, LT_PROBE, $from, $limit);
+    while ($lt >= 0) {
+        def past as int init skipNonElement($src, $lt, $limit);
+        if ($past < 0) {
+            $past = endOfOpenTag($src, $lt + 1, $limit);
+            if ($past < 0) {
+                return;
+            }
+            if ($src[$past - 2] != SLASH) {
+                $depth = $depth + 1;
+                checkDepth($depth, "inline text");
+            }
+        } elseif ($lt + 1 < $limit and $src[$lt + 1] == SLASH) {
+            $depth = $depth - 1;
+        }
+        $lt = indexOfByte($src, LT_PROBE, $past, $limit);
+    }
 }
 
 /**
@@ -1374,7 +1474,8 @@ func odsCellText(src as bytes, cellNode as Node) {
  * this walks the byte range and takes each piece as it comes.
  *
  * @param src {bytes} the document
- * @param paragraph {Node} the paragraph element
+ * @param paragraph {Node} the paragraph element, or an inline one inside it;
+ *   {@link checkInlineDepth} has bounded the nesting
  * @return {string} the text
  */
 func odsParagraphText(src as bytes, paragraph as Node) {

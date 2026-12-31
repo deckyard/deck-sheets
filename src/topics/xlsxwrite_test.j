@@ -314,3 +314,47 @@ func testOnlyAFormulasDateBecomesASerial() {
         testing.assertEqual(withSerialResult($v, false), $v);
     }
 }
+
+func writeALongText() {
+    writeXlsx(addSheet(
+        newWorkbook(),
+        sheetOf("S", [[text(strings.replicate("x", MAX_CELL_TEXT + 1))]])));
+}
+
+func writeALongFormat() {
+    writeXlsx(addSheet(
+        newWorkbook(),
+        setStyle(newSheet("S"), "A1", withFormat(style(), strings.replicate("0", 256)))));
+}
+
+func testTheFormatsTextLimitsAreEnforced() {
+    testing.assertThrows("writeALongText", "limit");
+    testing.assertThrows("writeALongFormat", "limit");
+    def fits as Sheet init sheetOf("S", [[text(strings.replicate("x", MAX_CELL_TEXT))]]);
+    testing.assertTrue(len(writeXlsx(addSheet(newWorkbook(), $fits))) > 0);
+}
+
+func testANumberPastTheIntRangeIsWritten() {
+    def s as Sheet init sheetOf("S", [[number(1e19), number(-1e300), number(3.0), number(2.5)]]);
+    def wb as Workbook init addSheet(newWorkbook(), $s);
+    for (def kind in [Format.Xlsx, Format.Ods]) {
+        testing.assertEqual(rows(readFormat(writeFormat($wb, $kind), $kind).sheets[0]), rows($s));
+    }
+}
+
+func testStyleKeysTellStylesApart() {
+    # The font name and the format are free text on either side of a separator.
+    def a as Style init withFormat(withFont(style(), "x|y", 0.0), "z");
+    def b as Style init withFormat(withFont(style(), "x", 0.0), "y|z");
+    testing.assertFalse(styleKey($a) == styleKey($b));
+    testing.assertEqual(styleKey($a), styleKey(withFormat(withFont(style(), "x|y", 0.0), "z")));
+    def tables as StyleTables init styleTables([
+        $a,
+        $b,
+        withBackground($a, "AABBCC"),
+        withBold(style(), true)
+    ]);
+    testing.assertEqual($tables.numFmts, ["z", "y|z"]);
+    testing.assertEqual(len($tables.fonts), 4);
+    testing.assertEqual($tables.fills, ["", "", "AABBCC"]);
+}

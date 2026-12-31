@@ -20,7 +20,9 @@ export def const CSV_SHEET_NAME as string init "Sheet1";
  * @param body {string} the delimited text
  * @param typed {bool} whether to infer numbers, booleans and dates
  * @return {Workbook} a workbook with one sheet
- * @throws {Error} kind "sheets" when the text is not well-formed CSV
+ * @throws {Error} kind "sheets" when the text is not well-formed CSV, or has more
+ *   records or fields than a sheet has rows or columns; kind "limit" past the
+ *   `csv` module's caps or a sheet's cell cap
  * @example
  *   def wb as Workbook init readCsv(fs.readString("data.csv"), true);
  */
@@ -35,8 +37,9 @@ export func readCsv(body as string, typed as bool) as Workbook {
  * @param delimiter {string} the field separator, one character
  * @param typed {bool} whether to infer numbers, booleans and dates
  * @return {Workbook} a workbook with one sheet
- * @throws {Error} kind "sheets" when the text is not well-formed, or the delimiter is not
- *   one character
+ * @throws {Error} kind "sheets" when the text is not well-formed, the delimiter is not
+ *   one character, or there are more records or fields than a sheet has rows or
+ *   columns; kind "limit" past the `csv` module's caps or a sheet's cell cap
  * @example
  *   def wb as Workbook init readDelimited($text, "\t", true);
  */
@@ -53,13 +56,25 @@ export func readDelimited(body as string, delimiter as string, typed as bool) as
     try {
         $rows = csv.parse($text, csv.dialect($delimiter));
     } catch (e) {
+        if ($e.kind != "csv") {
+            throw $e;
+        }
         fail("the text is not well-formed delimited data: " + $e.message);
+    }
+    if (len($rows) > MAX_ROW + 1) {
+        fail("the text has " + convert.toString(len($rows)) + " records, more than the " +
+            convert.toString(MAX_ROW + 1) + " rows of a sheet");
     }
     # Collected into one list and placed once: assigning the sheet per row
     # would deep-copy its cell map every time, which is quadratic.
     def placed as list of Placed init [];
     for (def r in 0..len($rows)) {
         def fields as list of string init $rows[$r];
+        if (len($fields) > MAX_COLUMN + 1) {
+            fail("record " + convert.toString($r + 1) + " has " + convert.toString(len($fields)) +
+                " fields, more than the " + convert.toString(MAX_COLUMN + 1) +
+                " columns of a sheet");
+        }
         for (def c in 0..len($fields)) {
             def v as Value init csvValue($fields[$c], $typed);
             if (not isEmpty($v)) {
@@ -196,7 +211,8 @@ func looksLikeIsoDate(field as string) {
  * @param wb {Workbook} the workbook
  * @param sheetName {string} the sheet to write; `""` takes the first
  * @return {string} the delimited text
- * @throws {Error} kind "sheets" when the named sheet is not there
+ * @throws {Error} kind "sheets" when the named sheet is not there; kind "limit"
+ *   when its extent is more than `MAX_DENSE_CELLS` cells
  * @example
  *   fs.writeString("out.csv", writeCsv($wb, ""));
  */
@@ -212,7 +228,7 @@ export func writeCsv(wb as Workbook, sheetName as string) as string {
  * @param delimiter {string} the field separator, one character
  * @return {string} the delimited text
  * @throws {Error} kind "sheets" when the sheet is not there or the delimiter is not one
- *   character
+ *   character; kind "limit" when its extent is more than `MAX_DENSE_CELLS` cells
  * @example
  *   writeDelimited($wb, "Q3", "\t");
  */
@@ -220,16 +236,28 @@ export func writeDelimited(wb as Workbook, sheetName as string, delimiter as str
     if (len($delimiter) != 1) {
         fail("a delimiter is one character, not " + quoted($delimiter));
     }
-    def s as Sheet init firstOrNamedSheet($wb, $sheetName);
-    def rows as list of list of string init [];
+    def rows as list of list of string init rowTexts(firstOrNamedSheet($wb, $sheetName));
+    return csv.format($rows, csv.dialect($delimiter));
+}
+
+/**
+ * Every cell of a sheet as text, for a delimited file.
+ *
+ * @param s {Sheet} the sheet
+ * @return {list of list of string} the rows, each as wide as the sheet
+ * @throws {Error} kind "limit" when the extent is more than `MAX_DENSE_CELLS` cells
+ */
+func rowTexts(s as Sheet) {
+    checkDenseArea($s.name, $s.rowCount, $s.colCount);
+    def out as list of list of string init [];
     for (def r in 0..$s.rowCount) {
         def fields as list of string init [];
         for (def v in row($s, $r)) {
             $fields[] = asString($v);
         }
-        $rows[] = $fields;
+        $out[] = $fields;
     }
-    return csv.format($rows, csv.dialect($delimiter));
+    return $out;
 }
 
 /**
@@ -261,19 +289,12 @@ func firstOrNamedSheet(wb as Workbook, sheetName as string) {
  * @param wb {Workbook} the workbook
  * @param sheetName {string} the sheet to write; `""` takes the first
  * @return {string} the delimited text, safe to hand to a spreadsheet
- * @throws {Error} kind "sheets" when the named sheet is not there
+ * @throws {Error} kind "sheets" when the named sheet is not there; kind "limit"
+ *   when its extent is more than `MAX_DENSE_CELLS` cells
  * @example
  *   fs.writeString("export.csv", writeCsvSafe($wb, ""));
  */
 export func writeCsvSafe(wb as Workbook, sheetName as string) as string {
-    def s as Sheet init firstOrNamedSheet($wb, $sheetName);
-    def rows as list of list of string init [];
-    for (def r in 0..$s.rowCount) {
-        def fields as list of string init [];
-        for (def v in row($s, $r)) {
-            $fields[] = asString($v);
-        }
-        $rows[] = $fields;
-    }
+    def rows as list of list of string init rowTexts(firstOrNamedSheet($wb, $sheetName));
     return csv.formatSafe($rows);
 }

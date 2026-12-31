@@ -186,6 +186,44 @@ func checkSheetName(name as string) {
 }
 
 /**
+ * Refuse a workbook the spreadsheet formats cannot hold.
+ *
+ * Applications compare sheet names ignoring case, so a file with `Data` and
+ * `DATA` is one they repair or refuse.
+ *
+ * @param wb {Workbook} the workbook
+ * @throws {Error} kind "sheets" when it has no sheets, or two names are equal
+ *   ignoring case
+ */
+func checkWritable(wb as Workbook) {
+    if (len($wb.sheets) == 0) {
+        fail("cannot write a workbook with no sheets");
+    }
+    def seen as map of string to bool init {};
+    for (def i in 0..len($wb.sheets)) {
+        def folded as string init strings.lower($wb.sheets[$i].name);
+        if (maps.has($seen, $folded)) {
+            fail("cannot write two sheets named " + quoted($wb.sheets[$i].name) +
+                "; sheet names are compared ignoring case");
+        }
+        $seen[$folded] = true;
+    }
+}
+
+/**
+ * Refuse a sheet name a file has already used.
+ *
+ * @param names {map of string to bool} the names read so far
+ * @param name {string} the next sheet's name
+ * @throws {Error} kind "sheets" when the name is among them
+ */
+func checkNewName(names as map of string to bool, name as string) {
+    if (maps.has($names, $name)) {
+        fail("the workbook has two sheets named " + quoted($name));
+    }
+}
+
+/**
  * An empty workbook.
  *
  * @return {Workbook} the workbook, with no sheets and the 1900 date system
@@ -246,6 +284,98 @@ func checkSheetCells(name as string, count as int) {
 }
 
 /**
+ * The most cells of a rectangle that is built whole, empty ones included.
+ *
+ * {@link rows}, {@link valuesIn} and the delimited writers give every cell of
+ * a rectangle a place. A sheet is stored sparsely, so two cells at opposite
+ * corners of the grid would otherwise ask for 17 billion. {@link openRows} and
+ * a smaller area for {@link valuesIn} read such a sheet, and the workbook
+ * writers cost what is stored, not the rectangle.
+ */
+export def const MAX_DENSE_CELLS as int init 16000000;
+
+/**
+ * Refuse a rectangle too large to build whole.
+ *
+ * @param name {string} the sheet name, for the message
+ * @param rowCount {int} the rectangle's rows
+ * @param colCount {int} the rectangle's columns
+ * @throws {Error} kind "limit" when it has more cells than `MAX_DENSE_CELLS`
+ */
+func checkDenseArea(name as string, rowCount as int, colCount as int) {
+    if ($rowCount * $colCount > MAX_DENSE_CELLS) {
+        failLimit("sheet " + quoted($name) + ": " + convert.toString($rowCount) + " rows by " +
+            convert.toString($colCount) + " columns are more than the " +
+            convert.toString(MAX_DENSE_CELLS) +
+            " cells laid out at once; take a smaller area with valuesIn, or " +
+            "read the file a row at a time with openRows");
+    }
+}
+
+/**
+ * The most cells all sheets of one file may hold together, the styled ones
+ * counted on their own as for `MAX_SHEET_CELLS`.
+ */
+def const MAX_WORKBOOK_CELLS as int init 4000000;
+
+/**
+ * The most characters the cells of one file may hold together.
+ *
+ * A file stores a text once and names it from any number of cells, so the
+ * text a workbook stands for has no relation to the file's size: a writer or
+ * an export spells it out per cell. Text that is not shared cannot pass this,
+ * because the container may not inflate past the same size.
+ */
+def const MAX_WORKBOOK_TEXT as int init 268435456;
+
+/**
+ * What the sheets read so far hold.
+ *
+ * @field cells {int} the cells with a value
+ * @field styled {int} the cells with a style
+ * @field text {int} the characters of texts, formulas and cached results
+ */
+def struct WorkbookLoad {
+    cells as int,
+    styled as int,
+    text as int
+};
+
+/**
+ * The load with one more sheet, refused when the workbook gets too large.
+ *
+ * @param load {WorkbookLoad} the sheets before
+ * @param s {Sheet} the sheet just read
+ * @return {WorkbookLoad} the new load
+ * @throws {Error} kind "limit" past `MAX_WORKBOOK_CELLS` or `MAX_WORKBOOK_TEXT`
+ */
+func loadWith(load as WorkbookLoad, s as Sheet) {
+    def out as WorkbookLoad init WorkbookLoad{
+        cells: $load.cells + cellCount($s),
+        styled: $load.styled + styledCount($s),
+        text: $load.text
+    };
+    if ($out.cells > MAX_WORKBOOK_CELLS or $out.styled > MAX_WORKBOOK_CELLS) {
+        failLimit("the workbook holds more than the " + convert.toString(MAX_WORKBOOK_CELLS) +
+            " cells read into memory at once; read its sheets a row at a time with openRows");
+    }
+    for (def r in $s.cellRows) {
+        for (def i in 0..len($s.cellRows[$r].values)) {
+            match ($s.cellRows[$r].values[$i]) {
+                when Text(t) { $out.text = $out.text + len($t.body); }
+                when Formula(f) { $out.text = $out.text + len($f.source) + len($f.cached); }
+                else { continue; }
+            }
+            if ($out.text > MAX_WORKBOOK_TEXT) {
+                failLimit("the cells of the workbook hold more than " +
+                    convert.toString(MAX_WORKBOOK_TEXT) + " characters of text together");
+            }
+        }
+    }
+    return $out;
+}
+
+/**
  * One style and where it goes.
  *
  * The style-side counterpart of {@link Placed}, and it exists for the same
@@ -279,22 +409,28 @@ func styledSheetFrom(name as string, placed as list of Placed, styled as list of
         return $out;
     }
     def table as list of Style init $out.styles;
+    def slots as map of string to int init {};
+    def index as int init 0;
     def runs as map of int to list of StyleRun init {};
+    def late as map of int to list of StyleRun init {};
     def rowCount as int init $out.rowCount;
     def colCount as int init $out.colCount;
     for (def one in $styled) {
         if (not onGrid($one.at) or isPlain($one.style)) {
             continue;
         }
-        # Searched read-only and grown in place: handing the table to a
-        # function and taking it back copied it once per styled cell.
-        def index as int init styleIndexIn($table, $one.style);
-        if ($index < 0) {
-            $table[] = $one.style;
-            $index = len($table) - 1;
+        # Neighbours mostly share a style, so the key is only built for a
+        # style other than the last one.
+        if ($table[$index] != $one.style) {
+            def slot as string init styleKey($one.style);
+            if (not maps.has($slots, $slot)) {
+                $table[] = $one.style;
+                $slots[$slot] = len($table) - 1;
+            }
+            $index = $slots[$slot];
         }
         # A cell below the column's last run extends it or starts the next
-        # one in place; anything else splices the column's runs.
+        # one in place; anything else is merged into the column at the end.
         def r as int init $one.at.row;
         def c as int init $one.at.col;
         if (not maps.has($runs, $c)) {
@@ -305,8 +441,10 @@ func styledSheetFrom(name as string, placed as list of Placed, styled as list of
                 $runs[$c][$n - 1].last = $r;
             } elseif ($runs[$c][$n - 1].last < $r) {
                 $runs[$c][] = StyleRun{first: $r, last: $r, index: $index};
+            } elseif (maps.has($late, $c)) {
+                $late[$c][] = StyleRun{first: $r, last: $r, index: $index};
             } else {
-                $runs[$c] = runsWith($runs[$c], $r, $r, $index);
+                $late[$c] = [StyleRun{first: $r, last: $r, index: $index}];
             }
         }
         if ($r + 1 > $rowCount) {
@@ -315,6 +453,9 @@ func styledSheetFrom(name as string, placed as list of Placed, styled as list of
         if ($c + 1 > $colCount) {
             $colCount = $c + 1;
         }
+    }
+    for (def c in $late) {
+        $runs[$c] = mergedRuns($runs[$c], $late[$c]);
     }
     $out.styles = $table;
     $out.styleRuns = $runs;
@@ -367,6 +508,7 @@ func onGrid(at as Ref) {
  */
 func sheetFrom(name as string, placed as list of Placed) {
     def cells as map of int to CellRow init {};
+    def late as map of int to CellRow init {};
     def rowCount as int init 0;
     def colCount as int init 0;
     checkSheetCells($name, len($placed));
@@ -375,8 +517,8 @@ func sheetFrom(name as string, placed as list of Placed) {
             continue;
         }
         # A cell right of the row's last one is appended in place, which is
-        # every cell of a file written in order; anything else rebuilds the
-        # row.
+        # every cell of a file written in order; anything else is merged into
+        # the row at the end.
         def r as int init $p.at.row;
         def c as int init $p.at.col;
         if (not maps.has($cells, $r)) {
@@ -384,8 +526,11 @@ func sheetFrom(name as string, placed as list of Placed) {
         } elseif ($cells[$r].cols[len($cells[$r].cols) - 1] < $c) {
             $cells[$r].cols[] = $c;
             $cells[$r].values[] = $p.value;
+        } elseif (maps.has($late, $r)) {
+            $late[$r].cols[] = $c;
+            $late[$r].values[] = $p.value;
         } else {
-            $cells[$r] = rowWithCell($cells[$r], $c, $p.value);
+            $late[$r] = CellRow{cols: [$c], values: [$p.value]};
         }
         if ($r + 1 > $rowCount) {
             $rowCount = $r + 1;
@@ -393,6 +538,9 @@ func sheetFrom(name as string, placed as list of Placed) {
         if ($c + 1 > $colCount) {
             $colCount = $c + 1;
         }
+    }
+    for (def r in $late) {
+        $cells[$r] = mergedRow($cells[$r], $late[$r]);
     }
     return Sheet{
         name: $name,
@@ -403,6 +551,79 @@ func sheetFrom(name as string, placed as list of Placed) {
         colCount: $colCount,
         layout: plainLayout()
     };
+}
+
+/**
+ * A row with the cells that arrived out of order merged in, in one pass.
+ *
+ * @param line {CellRow} the row, ascending
+ * @param late {CellRow} further cells in any order; the last one for a column
+ *   wins, over the row's own as well
+ * @return {CellRow} the row holding both, ascending
+ */
+func mergedRow(line as CellRow, late as CellRow) {
+    def slots as map of int to int init {};
+    for (def i in 0..len($late.cols)) {
+        $slots[$late.cols[$i]] = $i;
+    }
+    def out as CellRow init CellRow{cols: [], values: []};
+    def next as int init 0;
+    for (def c in lists.sort(maps.keys($slots))) {
+        while ($next < len($line.cols) and $line.cols[$next] < $c) {
+            $out.cols[] = $line.cols[$next];
+            $out.values[] = $line.values[$next];
+            $next = $next + 1;
+        }
+        if ($next < len($line.cols) and $line.cols[$next] == $c) {
+            $next = $next + 1;
+        }
+        $out.cols[] = $c;
+        $out.values[] = $late.values[$slots[$c]];
+    }
+    for (def i in $next..len($line.cols)) {
+        $out.cols[] = $line.cols[$i];
+        $out.values[] = $line.values[$i];
+    }
+    return $out;
+}
+
+/**
+ * A column's runs with the styled cells that arrived out of order merged in.
+ *
+ * The one-pass form of {@link runsWith} for any number of single cells.
+ *
+ * @param runs {list of StyleRun} the column's runs, in row order
+ * @param late {list of StyleRun} one-row runs in any order; the last one for a
+ *   row wins, over the column's own as well
+ * @return {list of StyleRun} the column's new runs, neighbours of one style joined
+ */
+func mergedRuns(runs as list of StyleRun, late as list of StyleRun) {
+    def indices as map of int to int init {};
+    for (def i in 0..len($late)) {
+        $indices[$late[$i].first] = $late[$i].index;
+    }
+    def marks as list of int init lists.sort(maps.keys($indices));
+    def cut as list of StyleRun init [];
+    def next as int init 0;
+    for (def i in 0..len($runs)) {
+        def from as int init $runs[$i].first;
+        while ($next < len($marks) and $marks[$next] <= $runs[$i].last) {
+            def r as int init $marks[$next];
+            if ($r > $from) {
+                $cut[] = StyleRun{first: $from, last: $r - 1, index: $runs[$i].index};
+            }
+            $cut[] = StyleRun{first: $r, last: $r, index: $indices[$r]};
+            $from = math.max($from, $r + 1);
+            $next = $next + 1;
+        }
+        if ($from <= $runs[$i].last) {
+            $cut[] = StyleRun{first: $from, last: $runs[$i].last, index: $runs[$i].index};
+        }
+    }
+    for (def i in $next..len($marks)) {
+        $cut[] = StyleRun{first: $marks[$i], last: $marks[$i], index: $indices[$marks[$i]]};
+    }
+    return joinedRuns($cut);
 }
 
 /**
@@ -507,6 +728,16 @@ func runsWith(runs as list of StyleRun, first as int, last as int, index as int)
     if (not $placed and $index > 0) {
         $cut[] = StyleRun{first: $first, last: $last, index: $index};
     }
+    return joinedRuns($cut);
+}
+
+/**
+ * Runs with touching neighbours of one style joined.
+ *
+ * @param cut {list of StyleRun} the runs, in row order
+ * @return {list of StyleRun} the fewest runs that say the same
+ */
+func joinedRuns(cut as list of StyleRun) {
     def out as list of StyleRun init [];
     for (def one in $cut) {
         def n as int init len($out);
@@ -560,20 +791,188 @@ func styleIndexAt(s as Sheet, row as int, col as int) {
 }
 
 /**
- * The style index of each cell of a row, for the writers.
+ * What one row of a sheet stores: its cells and its styled blanks.
+ *
+ * @field row {int} the zero-based row
+ * @field cols {list of int} the zero-based columns, ascending
+ * @field values {list of Value} the value in each of those columns, `Empty`
+ *   for a styled blank
+ * @field styles {list of int} the style index in each, 0 for the default
+ */
+def struct SheetLine {
+    row as int,
+    cols as list of int,
+    values as list of Value,
+    styles as list of int
+};
+
+/**
+ * One column's style run while the rows it covers are walked.
+ *
+ * @field col {int} the zero-based column
+ * @field last {int} the run's last row
+ * @field index {int} the style index
+ */
+def struct ColumnRun {
+    col as int,
+    last as int,
+    index as int
+};
+
+/**
+ * The style runs of a sheet, by the row they start on.
+ *
+ * @param s {Sheet} the sheet
+ * @return {map of int to list of ColumnRun} the runs, ascending by column
+ */
+func runsByFirstRow(s as Sheet) {
+    def out as map of int to list of ColumnRun init {};
+    for (def c in lists.sort(maps.keys($s.styleRuns))) {
+        for (def i in 0..len($s.styleRuns[$c])) {
+            def first as int init $s.styleRuns[$c][$i].first;
+            def one as ColumnRun init ColumnRun{
+                col: $c,
+                last: $s.styleRuns[$c][$i].last,
+                index: $s.styleRuns[$c][$i].index
+            };
+            if (maps.has($out, $first)) {
+                $out[$first][] = $one;
+            } else {
+                $out[$first] = [$one];
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * The runs that cover a row, from those of the row walked before it.
+ *
+ * @param active {list of ColumnRun} the runs covering the earlier row, by column
+ * @param starting {list of ColumnRun} the runs that start on this row, by column
+ * @param row {int} the zero-based row
+ * @return {list of ColumnRun} the runs covering the row, by column
+ */
+func runsAt(active as list of ColumnRun, starting as list of ColumnRun, row as int) {
+    def out as list of ColumnRun init [];
+    def next as int init 0;
+    for (def i in 0..len($active)) {
+        if ($active[$i].last < $row) {
+            continue;
+        }
+        while ($next < len($starting) and $starting[$next].col < $active[$i].col) {
+            $out[] = $starting[$next];
+            $next = $next + 1;
+        }
+        $out[] = $active[$i];
+    }
+    for (def i in $next..len($starting)) {
+        $out[] = $starting[$i];
+    }
+    return $out;
+}
+
+/**
+ * The first row on which one of the runs no longer applies.
+ *
+ * @param active {list of ColumnRun} the runs
+ * @return {int} the row, `MAX_ROW + 1` when there are no runs
+ */
+func firstRunEnd(active as list of ColumnRun) {
+    def out as int init MAX_ROW + 1;
+    for (def i in 0..len($active)) {
+        $out = math.min($out, $active[$i].last + 1);
+    }
+    return $out;
+}
+
+/**
+ * One row's cells and styled blanks.
  *
  * @param s {Sheet} the sheet
  * @param row {int} the zero-based row
- * @return {list of int} one index per column of the extent, 0 for the default
+ * @param active {list of ColumnRun} the style runs covering the row, by column
+ * @return {SheetLine} the row
  */
-func rowStyleIndices(s as Sheet, row as int) {
-    def out as list of int init [];
-    for (def c in 0..$s.colCount) {
-        if (maps.has($s.styleRuns, $c)) {
-            $out[] = runIndexAt($s.styleRuns[$c], $row);
-        } else {
-            $out[] = 0;
+func lineAt(s as Sheet, row as int, active as list of ColumnRun) {
+    def cols as list of int init [];
+    def values as list of Value init [];
+    def styles as list of int init [];
+    def next as int init 0;
+    def count as int init 0;
+    if (maps.has($s.cellRows, $row)) {
+        $count = len($s.cellRows[$row].cols);
+    }
+    for (def i in 0..$count) {
+        def c as int init $s.cellRows[$row].cols[$i];
+        while ($next < len($active) and $active[$next].col < $c) {
+            $cols[] = $active[$next].col;
+            $values[] = Value.Empty;
+            $styles[] = $active[$next].index;
+            $next = $next + 1;
         }
+        $cols[] = $c;
+        $values[] = $s.cellRows[$row].values[$i];
+        if ($next < len($active) and $active[$next].col == $c) {
+            $styles[] = $active[$next].index;
+            $next = $next + 1;
+        } else {
+            $styles[] = 0;
+        }
+    }
+    for (def i in $next..len($active)) {
+        $cols[] = $active[$i].col;
+        $values[] = Value.Empty;
+        $styles[] = $active[$i].index;
+    }
+    return SheetLine{row: $row, cols: $cols, values: $values, styles: $styles};
+}
+
+/**
+ * Every row that stores a cell or a styled blank, top to bottom.
+ *
+ * What the workbook writers walk: the cost follows what the sheet stores, not
+ * the rectangle its extent spans.
+ *
+ * @param s {Sheet} the sheet
+ * @return {list of SheetLine} the rows; one with nothing in it is left out
+ * @throws {Error} kind "limit" when more than `MAX_DENSE_CELLS` cells are styled
+ */
+func sheetLines(s as Sheet) {
+    if (styledCount($s) > MAX_DENSE_CELLS) {
+        failLimit("sheet " + quoted($s.name) + " styles " + convert.toString(styledCount($s)) +
+            " cells, past the " + convert.toString(MAX_DENSE_CELLS) +
+            " a file is written with; style the area that is used");
+    }
+    def out as list of SheetLine init [];
+    def starts as map of int to list of ColumnRun init runsByFirstRow($s);
+    def marks as list of int init lists.sort(
+        lists.concat(maps.keys($s.cellRows), maps.keys($starts)));
+    def active as list of ColumnRun init [];
+    def none as list of ColumnRun init [];
+    def ends as int init MAX_ROW + 1;
+    def r as int init 0;
+    def at as int init 0;
+    while ($at < len($marks) or len($active) > 0) {
+        # A styled row is followed by the next one; past the styles, the walk
+        # goes on at the next row that holds or starts something.
+        if (len($active) == 0) {
+            $r = $marks[$at];
+        }
+        while ($at < len($marks) and $marks[$at] <= $r) {
+            $at = $at + 1;
+        }
+        if (maps.has($starts, $r)) {
+            $active = runsAt($active, $starts[$r], $r);
+            $ends = firstRunEnd($active);
+        } elseif ($r >= $ends) {
+            $active = runsAt($active, $none, $r);
+            $ends = firstRunEnd($active);
+        }
+        if (len($active) > 0 or maps.has($s.cellRows, $r)) {
+            $out[] = lineAt($s, $r, $active);
+        }
+        $r = $r + 1;
     }
     return $out;
 }
@@ -1063,10 +1462,13 @@ export func row(s as Sheet, row as int) as list of Value {
  *
  * @param s {Sheet} the sheet
  * @return {list of list of Value} the rows
+ * @throws {Error} kind "limit" when the sheet's extent is more than
+ *   `MAX_DENSE_CELLS` cells
  * @example
  *   for (def r in rows($s)) { process($r); }
  */
 export func rows(s as Sheet) as list of list of Value {
+    checkDenseArea($s.name, $s.rowCount, $s.colCount);
     # Each row starts as a copy of one blank row and takes its cells by
     # position; no reference is spelled.
     def blank as list of Value init [];
@@ -1095,12 +1497,14 @@ export func rows(s as Sheet) as list of list of Value {
  * @param s {Sheet} the sheet
  * @param ref {string} an A1 area such as `"A1:C7"`, or a single reference
  * @return {list of list of Value} the values, one list per row of the area
- * @throws {Error} kind "sheets" when the area is malformed
+ * @throws {Error} kind "sheets" when the area is malformed; kind "limit" when
+ *   it is more than `MAX_DENSE_CELLS` cells
  * @example
  *   for (def r in valuesIn($s, "A1:C7")) { process($r); }
  */
 export func valuesIn(s as Sheet, ref as string) as list of list of Value {
     def box as Area init parseArea($ref);
+    checkDenseArea($s.name, $box.to2.row - $box.from.row + 1, $box.to2.col - $box.from.col + 1);
     def blank as list of Value init [];
     for (def c in $box.from.col..($box.to2.col + 1)) {
         $blank[] = Value.Empty;
@@ -1318,6 +1722,28 @@ export func hasSheet(wb as Workbook, name as string) as bool {
 }
 
 /**
+ * Where a sheet sits, its name compared as applications do.
+ *
+ * @param wb {Workbook} the workbook
+ * @param name {string} the sheet name
+ * @return {int} the index of the sheet with exactly that name, else of the
+ *   first that differs in case only, else `-1`
+ */
+func sheetIndexIgnoringCase(wb as Workbook, name as string) {
+    def folded as string init strings.lower($name);
+    def found as int init -1;
+    for (def i in 0..len($wb.sheets)) {
+        if ($wb.sheets[$i].name == $name) {
+            return $i;
+        }
+        if ($found < 0 and strings.lower($wb.sheets[$i].name) == $folded) {
+            $found = $i;
+        }
+    }
+    return $found;
+}
+
+/**
  * The sheet names, in file order.
  *
  * @param wb {Workbook} the workbook
@@ -1368,6 +1794,8 @@ export func putSheet(wb as Workbook, s as Sheet) as Workbook {
 /**
  * Add a sheet, refusing a duplicate name.
  *
+ * Names are compared ignoring case, as spreadsheet applications do.
+ *
  * @param wb {Workbook} the workbook
  * @param s {Sheet} the sheet to add
  * @return {Workbook} a fresh workbook holding the sheet
@@ -1376,8 +1804,9 @@ export func putSheet(wb as Workbook, s as Sheet) as Workbook {
  *   $wb = addSheet($wb, newSheet("Q4"));
  */
 export func addSheet(wb as Workbook, s as Sheet) as Workbook {
-    if (hasSheet($wb, $s.name)) {
-        fail("the workbook already has a sheet named " + quoted($s.name));
+    def taken as int init sheetIndexIgnoringCase($wb, $s.name);
+    if ($taken >= 0) {
+        fail("the workbook already has a sheet named " + quoted($wb.sheets[$taken].name));
     }
     def sheets as list of Sheet init $wb.sheets;
     $sheets[] = $s;
@@ -1418,7 +1847,8 @@ export func removeSheet(wb as Workbook, name as string) as Workbook {
  * @param from {string} the current name
  * @param to2 {string} the new name
  * @return {Workbook} a fresh workbook with the sheet renamed
- * @throws {Error} kind "sheets" when `from` is absent, `to2` is taken, or `to2` is unusable
+ * @throws {Error} kind "sheets" when `from` is absent, `to2` is taken (ignoring
+ *   case) or `to2` is unusable
  * @example
  *   $wb = renameSheet($wb, "Sheet1", "Q3");
  */
@@ -1426,8 +1856,9 @@ export func renameSheet(wb as Workbook, from as string, to2 as string) as Workbo
     if (not hasSheet($wb, $from)) {
         fail("the workbook has no sheet named " + quoted($from));
     }
-    if ($from != $to2 and hasSheet($wb, $to2)) {
-        fail("the workbook already has a sheet named " + quoted($to2));
+    def taken as int init sheetIndexIgnoringCase($wb, $to2);
+    if ($taken >= 0 and $wb.sheets[$taken].name != $from) {
+        fail("the workbook already has a sheet named " + quoted($wb.sheets[$taken].name));
     }
     checkSheetName($to2);
     def sheets as list of Sheet init $wb.sheets;

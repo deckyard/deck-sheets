@@ -735,3 +735,146 @@ func testRunsWithSplicesEveryOverlap() {
     testing.assertEqual(len(runsWith($runs, 20, 21, 1)), 4);
     testing.assertEqual(runsWith($runs, 0, 0, 2)[0].index, 2);
 }
+
+func testAWorkbookHasATotalOfCellsAndText() {
+    def none as WorkbookLoad init WorkbookLoad{cells: 0, styled: 0, text: 0};
+    def s as Sheet init setStyle(
+        sheetOf("S", [[text("abc"), formula("A1&1", "abc1"), integer(4)]]),
+        "D1",
+        withBold(style(), true));
+    testing.assertEqual(loadWith($none, $s), WorkbookLoad{cells: 3, styled: 1, text: 11});
+    for (def full in [
+        WorkbookLoad{cells: MAX_WORKBOOK_CELLS - 2, styled: 0, text: 0},
+        WorkbookLoad{cells: 0, styled: MAX_WORKBOOK_CELLS, text: 0},
+        WorkbookLoad{cells: 0, styled: 0, text: MAX_WORKBOOK_TEXT - 10}
+    ]) {
+        def kind as string init "";
+        try {
+            loadWith($full, $s);
+        } catch (e) {
+            $kind = $e.kind;
+        }
+        testing.assertEqual($kind, "limit");
+    }
+}
+
+/**
+ * A sheet whose two cells sit at opposite corners of the grid.
+ *
+ * @return {Sheet} the sheet
+ */
+func farApart() {
+    return setCell(setCell(newSheet("Far"), "A1", integer(1)), "XFD1048576", text("end"));
+}
+
+func denseRows() {
+    rows(farApart());
+}
+
+func denseValuesIn() {
+    valuesIn(farApart(), "A1:XFD1048576");
+}
+
+func denseCsv() {
+    writeCsv(addSheet(newWorkbook(), farApart()), "");
+}
+
+func denseSafeCsv() {
+    writeCsvSafe(addSheet(newWorkbook(), farApart()), "");
+}
+
+func denseHtml() {
+    # Below the row cap, over the cell cap.
+    toHtml(setCell(setCell(newSheet("Far"), "A60000", integer(1)), "XFD1", integer(2)));
+}
+
+func styledGrid() {
+    writeXlsx(addSheet(
+        newWorkbook(),
+        setAreaStyle(newSheet("Far"), "A1:XFD1048576", withBold(style(), true))));
+}
+
+func testARectangleIsBoundedBeforeItIsBuilt() {
+    testing.assertThrows("denseRows", "limit");
+    testing.assertThrows("denseValuesIn", "limit");
+    testing.assertThrows("denseCsv", "limit");
+    testing.assertThrows("denseSafeCsv", "limit");
+    testing.assertThrows("denseHtml", "limit");
+    testing.assertThrows("styledGrid", "limit");
+}
+
+func testCellsFarApartAreWrittenSparsely() {
+    def wb as Workbook init addSheet(newWorkbook(), farApart());
+    for (def kind in [Format.Xlsx, Format.Ods, Format.Gnumeric]) {
+        def raw as bytes init writeFormat($wb, $kind);
+        testing.assertTrue(len($raw) < 4096);
+        def back as Sheet init readFormat($raw, $kind).sheets[0];
+        testing.assertEqual(cellCount($back), 2);
+        testing.assertEqual(cell($back, "A1"), integer(1));
+        testing.assertEqual(cell($back, "XFD1048576"), text("end"));
+    }
+}
+
+func testSheetLinesHoldCellsAndStyledBlanks() {
+    def bold as Style init withBold(style(), true);
+    def s as Sheet init setCell(setCell(newSheet("S"), "B2", integer(1)), "D9", integer(2));
+    $s = setAreaStyle($s, "C2:C4", $bold);
+    $s = setAreaStyle($s, "A3:A3", withItalic(style(), true));
+    $s = setStyle($s, "D9", $bold);
+    def seen as list of list of int init [];
+    for (def line in sheetLines($s)) {
+        for (def i in 0..len($line.cols)) {
+            def filled as int init 1;
+            if (isEmpty($line.values[$i])) {
+                $filled = 0;
+            }
+            $seen[] = [$line.row, $line.cols[$i], $filled, $line.styles[$i]];
+        }
+    }
+    testing.assertEqual(
+        $seen,
+        [[1, 1, 1, 0], [1, 2, 0, 1], [2, 0, 0, 2], [2, 2, 0, 1], [3, 2, 0, 1], [8, 3, 1, 1]]);
+}
+
+func testMergingLateCellsAndRunsLetsTheLastWin() {
+    def line as CellRow init CellRow{cols: [1, 4], values: [integer(1), integer(4)]};
+    def late as CellRow init CellRow{
+        cols: [3, 0, 4, 3],
+        values: [integer(9), integer(0), integer(44), integer(3)]
+    };
+    testing.assertEqual(
+        mergedRow($line, $late),
+        CellRow{cols: [0, 1, 3, 4], values: [integer(0), integer(1), integer(3), integer(44)]});
+    def runs as list of StyleRun init [
+        StyleRun{first: 2, last: 6, index: 1},
+        StyleRun{first: 9, last: 9, index: 2}
+    ];
+    def marks as list of StyleRun init [];
+    def expected as list of StyleRun init $runs;
+    for (def r in [4, 0, 8, 6, 11, 4, 1]) {
+        def index as int init 1 + $r % 3;
+        $marks[] = StyleRun{first: $r, last: $r, index: $index};
+        $expected = runsWith($expected, $r, $r, $index);
+    }
+    testing.assertEqual(mergedRuns($runs, $marks), $expected);
+}
+
+func addTheSameNameInAnotherCase() {
+    addSheet(workbookWith("Data"), newSheet("DATA"));
+}
+
+func renameToAnotherCaseOfATakenName() {
+    renameSheet(addSheet(workbookWith("Data"), newSheet("B")), "B", "data");
+}
+
+func writeNamesEqualIgnoringCase() {
+    writeOds(Workbook{sheets: [newSheet("Data"), newSheet("DATA")], date1904: false});
+}
+
+func testSheetNamesAreComparedIgnoringCase() {
+    testing.assertThrows("addTheSameNameInAnotherCase", ERROR_KIND);
+    testing.assertThrows("renameToAnotherCaseOfATakenName", ERROR_KIND);
+    testing.assertThrows("writeNamesEqualIgnoringCase", ERROR_KIND);
+    # A sheet's own name in another case is free.
+    testing.assertEqual(sheetNames(renameSheet(workbookWith("Data"), "Data", "DATA")), ["DATA"]);
+}

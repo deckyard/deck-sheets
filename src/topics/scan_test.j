@@ -334,8 +334,9 @@ func testAnAttributeInsideAQuotedValueIsNotOne() {
     def node as Node init rootNode($src);
     testing.assertEqual(nodeAttr($src, $node, "state"), "visible");
     testing.assertEqual(nodeAttr($src, $node, "r"), "");
-    testing.assertTrue(isQuotedAt($src, 0, 15));
-    testing.assertFalse(isQuotedAt($src, 0, 5));
+    # 15 is inside the first value, which closes at 29; 5 is before it.
+    testing.assertEqual(afterQuotes($src, 0, 15, len($src)), 30);
+    testing.assertEqual(afterQuotes($src, 0, 5, len($src)), 5);
 }
 
 func testNodeRawTextKeepsTheTextAroundACdataSection() {
@@ -377,4 +378,21 @@ func testACommentIsNotText() {
         "a<<!-- & -->c");
     testing.assertEqual(charText("a<!-- <![CDATA[ -->b"), "ab");
     testing.assertEqual(charText("a<!-- never closed"), "a");
+}
+
+func testAttributeLookupSkipsAQuotedValueAtOnce() {
+    # Every repeat looks like the attribute until the quotes are counted.
+    def src as bytes init buffer('<c x="' + strings.replicate(" kind='", 80000) + '" kind="k"/>');
+    def node as Node init rootNode($src);
+    def best as int init 0;
+    for (def i in 0..3) {
+        def before as time.Time init time.now();
+        testing.assertEqual(nodeAttr($src, $node, "kind"), "k");
+        def spent as int init time.sub(time.now(), $before).nanos;
+        if ($i == 0 or $spent < $best) {
+            $best = $spent;
+        }
+    }
+    # Well below a millisecond in one pass, seconds with a pass per repeat.
+    testing.assertTrue($best < 200000000);
 }

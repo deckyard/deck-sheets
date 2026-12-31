@@ -20,7 +20,9 @@ def const XLSX_WORKBOOK_RELS as string init "xl/_rels/workbook.xml.rels";
  *
  * @param raw {bytes} the `.xlsx` file
  * @return {Workbook} the workbook
- * @throws {Error} kind "sheets" when the container or the workbook part is unreadable
+ * @throws {Error} kind "sheets" when the container or the workbook part is
+ *   unreadable, or two sheets have one name; kind "limit" when it holds more
+ *   cells or text than a whole read keeps in memory
  * @example
  *   def wb as Workbook init readXlsx(fs.readBytes("sales.xlsx"));
  */
@@ -39,7 +41,14 @@ export func readXlsx(raw as bytes) as Workbook {
     def wb as Workbook init newWorkbook();
     $wb.date1904 = readDate1904($workbookPart);
     def sheets as list of Sheet init [];
+    def names as map of string to bool init {};
+    def load as WorkbookLoad init WorkbookLoad{cells: 0, styled: 0, text: 0};
     for (def entry in readSheetEntries($workbookPart)) {
+        if ($entry.name == "") {
+            $entry.name = "Sheet";
+        }
+        checkNewName($names, $entry.name);
+        $names[$entry.name] = true;
         $sheets[] = readXlsxSheet(
             $parts,
             $targets,
@@ -48,6 +57,7 @@ export func readXlsx(raw as bytes) as Workbook {
             $cellStyles,
             $dateStyles,
             $wb.date1904);
+        $load = loadWith($load, $sheets[len($sheets) - 1]);
     }
     if (len($sheets) == 0) {
         fail("the workbook lists no sheets");
@@ -928,9 +938,6 @@ func readXlsxSheet(
     dateStyles as map of string to bool,
     date1904 as bool) {
     def name as string init $entry.name;
-    if ($name == "") {
-        $name = "Sheet";
-    }
     def path as string init sheetPartPath($parts, $targets, $entry);
     if ($path == "") {
         # Damage, not bad data: a workbook naming a part that is not in the
@@ -982,6 +989,11 @@ func xlsxSheetRows(
     def runs as map of int to list of StyleRun init {};
     def table as list of Style init defaultStyleTable();
     def interned as map of int to int init {};
+    def slots as map of string to int init {};
+    # What does not come in row and column order is merged in at the end.
+    def lateCells as map of int to CellRow init {};
+    def lateRuns as map of int to list of StyleRun init {};
+    def styledTotal as int init 0;
     def groups as map of string to SharedFormula init {};
     def sharedText as int init 0;
     def count as int init 0;
@@ -998,6 +1010,8 @@ func xlsxSheetRows(
         def got as RowCells init readXlsxRow($src, $rowNode, $rowIndex, $namespaces, $look);
         $count = $count + len($got.placed);
         checkSheetCells($name, $count);
+        $styledTotal = $styledTotal + len($got.styled);
+        checkSheetCells($name, $styledTotal);
         for (def one in $got.shared) {
             if ($one.source != "") {
                 $groups[$one.group] = sharedFormulaOf($got.placed[$one.index].at, $one.source);
@@ -1018,8 +1032,11 @@ func xlsxSheetRows(
             } elseif ($cells[$r].cols[len($cells[$r].cols) - 1] < $c) {
                 $cells[$r].cols[] = $c;
                 $cells[$r].values[] = $p.value;
+            } elseif (maps.has($lateCells, $r)) {
+                $lateCells[$r].cols[] = $c;
+                $lateCells[$r].values[] = $p.value;
             } else {
-                $cells[$r] = rowWithCell($cells[$r], $c, $p.value);
+                $lateCells[$r] = CellRow{cols: [$c], values: [$p.value]};
             }
             $rowCount = math.max($rowCount, $r + 1);
             $colCount = math.max($colCount, $c + 1);
@@ -1032,11 +1049,12 @@ func xlsxSheetRows(
             }
             # Each distinct `cellXfs` entry is interned once.
             if (not maps.has($interned, $one.xf)) {
-                $interned[$one.xf] = styleIndexIn($table, $look.cellStyles[$one.xf]);
-            }
-            if ($interned[$one.xf] < 0) {
-                $table[] = $look.cellStyles[$one.xf];
-                $interned[$one.xf] = len($table) - 1;
+                def slot as string init styleKey($look.cellStyles[$one.xf]);
+                if (not maps.has($slots, $slot)) {
+                    $table[] = $look.cellStyles[$one.xf];
+                    $slots[$slot] = len($table) - 1;
+                }
+                $interned[$one.xf] = $slots[$slot];
             }
             def n as int init 0;
             if (maps.has($runs, $c)) {
@@ -1049,13 +1067,21 @@ func xlsxSheetRows(
                 $runs[$c][$n - 1].last = $r;
             } elseif ($runs[$c][$n - 1].last < $r) {
                 $runs[$c][] = StyleRun{first: $r, last: $r, index: $interned[$one.xf]};
+            } elseif (maps.has($lateRuns, $c)) {
+                $lateRuns[$c][] = StyleRun{first: $r, last: $r, index: $interned[$one.xf]};
             } else {
-                $runs[$c] = runsWith($runs[$c], $r, $r, $interned[$one.xf]);
+                $lateRuns[$c] = [StyleRun{first: $r, last: $r, index: $interned[$one.xf]}];
             }
             $rowCount = math.max($rowCount, $r + 1);
             $colCount = math.max($colCount, $c + 1);
         }
         $rowNode = nextChild($src, $rowNode.end, $sheetData.innerEnd);
+    }
+    for (def r in $lateCells) {
+        $cells[$r] = mergedRow($cells[$r], $lateCells[$r]);
+    }
+    for (def c in $lateRuns) {
+        $runs[$c] = mergedRuns($runs[$c], $lateRuns[$c]);
     }
     return Sheet{
         name: $name,
@@ -1098,14 +1124,14 @@ func readXlsxLayout(src as bytes, root as Node, colCount as int) {
             def width as float init floatAttr($src, $col, "width");
             def first as int init indexAttr($src, $col, "min");
             def last as int init math.min(indexAttr($src, $col, "max"), $colCount);
-            if ($width <= 0.0 or $width > MAX_COLUMN_WIDTH or $first < 1) {
+            if ($width <= 0.0 or $width > MAX_COLUMN_WIDTH or $first < 1 or $last < $first) {
                 continue;
             }
-            $covered = $covered + math.max($last - $first + 1, 0);
+            $covered = $covered + $last - $first + 1;
             if ($covered > MAX_COLUMN + 1) {
                 failLimit("the sheet's <cols> cover more columns than a sheet has");
             }
-            for (def c in ($first - 1)..math.max($last, $first - 1)) {
+            for (def c in ($first - 1)..$last) {
                 $out.columnWidths[columnName($c)] = $width;
             }
         }
@@ -1695,6 +1721,10 @@ func sharedString(shared as SharedTable, rawIndex as string) {
     def chunk as int init convert.toInt($shared.index[$at..$at + SHARED_FIELD]);
     def first as int init convert.toInt($shared.index[$at + SHARED_FIELD..$at + 2 * SHARED_FIELD]);
     def last as int init convert.toInt($shared.index[$at + 2 * SHARED_FIELD..$at + SHARED_ENTRY]);
+    if ($last - $first > SHARED_CHUNK) {
+        # Alone in its chunk, and a slice would walk all of it.
+        return $shared.chunks[$chunk];
+    }
     return $shared.chunks[$chunk][$first..$last];
 }
 
@@ -1831,13 +1861,15 @@ func xlsxTextValue(rawValue as string) {
  * A cell holding a boolean.
  *
  * @param rawValue {string} the value as written, `"1"` or `"0"`
- * @return {Value} the value
+ * @return {Value} the value; anything else is the text it is
  */
 func xlsxBoolValue(rawValue as string) {
-    if ($rawValue == "") {
-        return Value.Empty;
+    match (strings.trim($rawValue)) {
+        when "" { return Value.Empty; }
+        when "1" { return Value.Bool{flag: true}; }
+        when "0" { return Value.Bool{flag: false}; }
+        else { return Value.Text{body: $rawValue}; }
     }
-    return Value.Bool{flag: strings.trim($rawValue) == "1"};
 }
 
 /**

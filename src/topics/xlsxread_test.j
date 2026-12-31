@@ -616,3 +616,104 @@ func readOverlappingColumns() {
 func testOverlappingColumnWidthsAreCapped() {
     testing.assertThrows("readOverlappingColumns", "limit");
 }
+
+/** A workbook part listing one sheet, `S`. */
+def const ONE_SHEET_BOOK as string init '<workbook xmlns:r="r"><sheets>' +
+    '<sheet name="S" r:id="rId1"/></sheets></workbook>';
+
+/**
+ * The relationships of a workbook with one sheet and one more part.
+ *
+ * @param other {string} the other part's name
+ * @return {string} the relationships part
+ */
+func oneSheetRels(other as string) {
+    return '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Target="' + $other + '"/></Relationships>';
+}
+
+func testCellsAndStylesInAnyOrderReadTheSame() {
+    # Rows bottom up, columns right to left, a column's styles alternating.
+    def cellStyles as string init "<styleSheet><fonts><font/><font><b/></font>" +
+        "<font><i/></font></fonts>" +
+        '<cellXfs><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/></cellXfs></styleSheet>';
+    def bodies as list of string init [];
+    for (def step in [1, -1]) {
+        def out as list of string init [];
+        for (def i in 0..40) {
+            def r as int init $i;
+            if ($step < 0) {
+                $r = 39 - $i;
+            }
+            def number1 as string init convert.toString($r + 1);
+            def a as string init '<c r="A' + $number1 + '" s="' +
+                convert.toString(1 + $r // 3 % 2) +
+                '"><v>' + $number1 + "</v></c>";
+            def b as string init '<c r="B' + $number1 + '"><v>7</v></c>';
+            if ($step < 0) {
+                $out[] = '<row r="' + $number1 + '">' + $b + $a + "</row>";
+            } else {
+                $out[] = '<row r="' + $number1 + '">' + $a + $b + "</row>";
+            }
+        }
+        $bodies[] = strings.join($out, "");
+    }
+    def read as list of Sheet init [];
+    for (def body in $bodies) {
+        $read[] = readXlsx(xlsxContainer({
+            "xl/workbook.xml": ONE_SHEET_BOOK,
+            "xl/_rels/workbook.xml.rels": oneSheetRels("styles.xml"),
+            "xl/styles.xml": $cellStyles,
+            "xl/worksheets/sheet1.xml": "<worksheet><sheetData>" + $body +
+                "</sheetData></worksheet>"
+        })).sheets[0];
+    }
+    testing.assertEqual($read[0].rowCount, 40);
+    testing.assertEqual(rows($read[1]), rows($read[0]));
+    for (def r in 0..40) {
+        def at as Ref init ref($r, 0);
+        testing.assertEqual(styleAtRef($read[1], $at), styleAtRef($read[0], $at));
+    }
+    testing.assertEqual(len($read[1].styleRuns[0]), len($read[0].styleRuns[0]));
+}
+
+func testAnUnreadableXlsxBooleanIsItsText() {
+    def s as Sheet init readXlsx(xlsxOneSheet('<row r="1"><c r="A1" t="b"><v>2</v></c>' +
+        '<c r="B1" t="b"><v>true</v></c><c r="C1" t="b"><v> 1 </v></c>' +
+        '<c r="D1" t="b"><v>0</v></c></row>')).sheets[0];
+    testing.assertEqual(row($s, 0), [text("2"), text("true"), boolean(true), boolean(false)]);
+}
+
+func testAColumnRangeThatEndsBeforeItStartsIsIgnored() {
+    def s as Sheet init readXlsx(oneWorksheetContainer("<worksheet><cols>" +
+        '<col min="1" max="-9223372036854775808" width="5"/><col min="1" max="1" width="7"/></cols>' +
+        '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>')).sheets[0];
+    testing.assertEqual($s.layout.columnWidths, {"A": 7.0});
+}
+
+func testTwoXlsxSheetsOfOneNameAreRefused() {
+    def raw as bytes init xlsxContainer({
+        "xl/workbook.xml": '<workbook xmlns:r="r"><sheets><sheet name="A" r:id="rId1"/>' +
+            '<sheet name="A" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": "<Relationships/>"
+    });
+    testing.assertEqual(readErrorKind($raw, Format.Xlsx), ERROR_KIND);
+}
+
+func testALongSharedStringNamedOftenIsRefused() {
+    # One text of 2,000,000 characters in 200 cells: 27 KB that any export
+    # would have to write as 400 MB.
+    def cells as list of string init [];
+    for (def i in 0..200) {
+        $cells[] = '<row r="' + convert.toString($i + 1) + '"><c t="s"><v>0</v></c></row>';
+    }
+    def raw as bytes init xlsxContainer({
+        "xl/workbook.xml": ONE_SHEET_BOOK,
+        "xl/_rels/workbook.xml.rels": oneSheetRels("sharedStrings.xml"),
+        "xl/sharedStrings.xml": "<sst><si><t>" + strings.replicate("a", 2000000) +
+            "</t></si></sst>",
+        "xl/worksheets/sheet1.xml": "<worksheet><sheetData>" + strings.join($cells, "") +
+            "</sheetData></worksheet>"
+    });
+    testing.assertEqual(readErrorKind($raw, Format.Xlsx), "limit");
+}

@@ -292,3 +292,20 @@ func testAFormulasBooleanResultIsANumber() {
     testing.assertEqual(asNumber(formula("A1>1", "TRUE")), 1.0);
     testing.assertEqual(asNumber(formula("A1>1", "FALSE")), 0.0);
 }
+
+func testTheLastDayOfFebruary1900KeepsItsTime() {
+    def noon as time.Time init time.fromIso("1900-02-28T12:00:00Z");
+    testing.assertEqual(toSerial($noon, false), 59.5);
+    testing.assertEqual(fromSerial(59.5, false), $noon);
+    # Excel's 1900-02-29 is read as the day before, at its time of day.
+    testing.assertEqual(fromSerial(60.5, false), $noon);
+    testing.assertEqual(toSerial(time.fromIso("1900-03-01T00:00:00Z"), false), 61.0);
+}
+
+func failOnAHugeSerial() {
+    fromSerial(1e305, false);
+}
+
+func testAHugeSerialIsASheetsError() {
+    testing.assertThrows("failOnAHugeSerial", ERROR_KIND);
+}

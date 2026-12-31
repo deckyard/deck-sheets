@@ -72,11 +72,17 @@ export func readGnumeric(raw as bytes) {
         fail("the document has no <gnm:Sheets>, so it is not a Gnumeric workbook");
     }
     def sheets as list of Sheet init [];
+    def names as map of string to bool init {};
+    def load as WorkbookLoad init WorkbookLoad{cells: 0, styled: 0, text: 0};
     def shared as map of string to SharedFormula init readGnumericShared($src, $sheetsNode);
     def child as Node init nextChild($src, $sheetsNode.openEnd, $sheetsNode.innerEnd);
     while (isNode($child)) {
         if (localName($child.name) == "Sheet") {
-            $sheets[] = readGnumericSheet($src, $child, len($sheets), $shared);
+            def one as Sheet init readGnumericSheet($src, $child, len($sheets), $shared);
+            checkNewName($names, $one.name);
+            $names[$one.name] = true;
+            $load = loadWith($load, $one);
+            $sheets[] = $one;
         }
         $child = nextChild($src, $child.end, $sheetsNode.innerEnd);
     }
@@ -358,7 +364,7 @@ func gnumericCellValue(src as bytes, cellNode as Node) {
     }
     match ($valueType) {
         when GNM_FLOAT { return gnumericNumber($body); }
-        when GNM_BOOLEAN { return Value.Bool{flag: strings.lower(strings.trim($body)) == "true"}; }
+        when GNM_BOOLEAN { return gnumericBoolean($body); }
         when GNM_ERROR { return Value.Err{code: $body}; }
         when GNM_EMPTY { return Value.Empty; }
         else { return gnumericUntyped($body); }
@@ -398,6 +404,21 @@ func gnumericNumber(body as string) {
         return Value.Text{body: $body};
     }
     return Value.Number{amount: $amount};
+}
+
+/**
+ * A boolean Gnumeric cell.
+ *
+ * @param body {string} the cell's text, `TRUE` or `FALSE` in any case
+ * @return {Value} the value; anything else is the text it is
+ */
+func gnumericBoolean(body as string) {
+    match (strings.lower($body)) {
+        when "" { return Value.Empty; }
+        when "true" { return Value.Bool{flag: true}; }
+        when "false" { return Value.Bool{flag: false}; }
+        else { return Value.Text{body: $body}; }
+    }
 }
 
 /**
@@ -447,9 +468,7 @@ export func writeGnumeric(wb as Workbook) {
  *   def doc as bytes init writeGnumericXml($wb);
  */
 export func writeGnumericXml(wb as Workbook) {
-    if (len($wb.sheets) == 0) {
-        fail("cannot write a workbook with no sheets");
-    }
+    checkWritable($wb);
     def parts as list of string init [];
     $parts[] = XML_DECLARATION;
     $parts[] = "<gnm:Workbook xmlns:gnm=\"" + GNM_NS + "\">";
@@ -490,13 +509,9 @@ func gnumericSheetMarkup(s as Sheet) {
     # Styles come before the cells, which is where `ssconvert` puts them.
     $parts[] = gnumericStylesMarkup($s);
     $parts[] = tagOpen("gnm:Cells");
-    def lines as list of list of Value init rows($s);
-    for (def r in 0..len($lines)) {
-        def line as list of Value init $lines[$r];
-        for (def c in 0..len($line)) {
-            if (not isEmpty($line[$c])) {
-                $parts[] = gnumericCellMarkup($r, $c, $line[$c]);
-            }
+    for (def r in lists.sort(maps.keys($s.cellRows))) {
+        for (def i in 0..len($s.cellRows[$r].cols)) {
+            $parts[] = gnumericCellMarkup($r, $s.cellRows[$r].cols[$i], $s.cellRows[$r].values[$i]);
         }
     }
     $parts[] = tagClose("gnm:Cells");
@@ -845,7 +860,7 @@ def const GNM_DEFAULT_SIZE as float init 11.0;
  *
  * @param raw {string} the attribute
  * @param ignored {string} the value that means "no colour here"
- * @return {string} the colour as `RRGGBB`, or `""`
+ * @return {string} the colour as `RRGGBB`, or `""` when it is unreadable
  */
 func gnumericColour(raw as string, ignored as string) {
     def trimmed as string init strings.trim($raw);
@@ -858,7 +873,13 @@ func gnumericColour(raw as string, ignored as string) {
     }
     def out as list of string init [];
     for (def i in 0..3) {
-        $out[] = highByteOf($channels[$i]);
+        # The colour goes into markup as it stands, so only hexadecimal digits
+        # may pass.
+        def channel as string init strings.trim($channels[$i]);
+        if (not regex.matches('^[0-9A-Fa-f]{1,4}$', $channel)) {
+            return "";
+        }
+        $out[] = highByteOf($channel);
     }
     def rgb as string init strings.join($out, "");
     if ($rgb == $ignored) {
@@ -1019,8 +1040,17 @@ func gnumericBorderCode(weight as BorderStyle) {
 func gnumericStylesMarkup(s as Sheet) {
     def parts as list of string init [];
     def open as list of RegionRun init [];
-    for (def r in 0..$s.rowCount) {
-        def here as list of RegionRun init gnumericRowRuns($s, $r);
+    # The rows between two of these repeat the row above.
+    def starts as map of int to list of ColumnRun init runsByFirstRow($s);
+    def none as list of ColumnRun init [];
+    def active as list of ColumnRun init [];
+    for (def r in runBoundaries($s)) {
+        if (maps.has($starts, $r)) {
+            $active = runsAt($active, $starts[$r], $r);
+        } else {
+            $active = runsAt($active, $none, $r);
+        }
+        def here as list of RegionRun init gnumericRowRuns($active, $s.styles, $r);
         for (def one in closedRuns($open, $here, $r)) {
             $parts[] = $one;
         }
@@ -1052,30 +1082,45 @@ def struct RegionRun {
 };
 
 /**
- * One row's runs of adjacent cells sharing a style.
+ * The rows on which a sheet's styling changes from the row above.
  *
  * @param s {Sheet} the sheet
+ * @return {list of int} the zero-based rows, ascending; one below the last
+ *   styled row is among them when the grid has it
+ */
+func runBoundaries(s as Sheet) {
+    def seen as map of int to bool init {};
+    for (def c in maps.keys($s.styleRuns)) {
+        for (def i in 0..len($s.styleRuns[$c])) {
+            $seen[$s.styleRuns[$c][$i].first] = true;
+            $seen[$s.styleRuns[$c][$i].last + 1] = true;
+        }
+    }
+    return lists.sort(maps.keys($seen));
+}
+
+/**
+ * One row's runs of adjacent cells sharing a style.
+ *
+ * @param active {list of ColumnRun} the style runs covering the row, by column
+ * @param styles {list of Style} the sheet's style table
  * @param row {int} the zero-based row
  * @return {list of RegionRun} the runs, left to right
  */
-func gnumericRowRuns(s as Sheet, row as int) {
+func gnumericRowRuns(active as list of ColumnRun, styles as list of Style, row as int) {
     def out as list of RegionRun init [];
-    def runStart as int init -1;
-    def runStyle as Style init style();
-    for (def c in 0..($s.colCount + 1)) {
-        def here as Style init style();
-        def styled as bool init false;
-        if ($c < $s.colCount) {
-            $here = styleAtRef($s, Ref{row: $row, col: $c});
-            $styled = not isPlain($here);
+    for (def i in 0..len($active)) {
+        def index as int init $active[$i].index;
+        if ($index <= 0 or $index >= len($styles)) {
+            continue;
         }
-        if ($runStart >= 0 and (not $styled or not sameStyle($here, $runStyle))) {
-            $out[] = RegionRun{fromRow: $row, fromCol: $runStart, toCol: $c - 1, style: $runStyle};
-            $runStart = -1;
-        }
-        if ($styled and $runStart < 0) {
-            $runStart = $c;
-            $runStyle = $here;
+        def c as int init $active[$i].col;
+        def n as int init len($out);
+        if ($n > 0 and $out[$n - 1].toCol == $c - 1 and
+            sameStyle($out[$n - 1].style, $styles[$index])) {
+            $out[$n - 1].toCol = $c;
+        } elseif (not isPlain($styles[$index])) {
+            $out[] = RegionRun{fromRow: $row, fromCol: $c, toCol: $c, style: $styles[$index]};
         }
     }
     return $out;

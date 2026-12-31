@@ -269,6 +269,137 @@ func numberText(amount as float) {
 }
 
 /**
+ * How many significant digits a number is rounded and shown with.
+ *
+ * What the applications work with: beyond it a double holds digits nobody
+ * typed, such as those of `1.005 * 100`.
+ */
+def const SIGNIFICANT_DIGITS as int init 15;
+
+/**
+ * A magnitude as decimal digits: `units` times ten to the `exponent`.
+ *
+ * @field units {int} the digits, at most `SIGNIFICANT_DIGITS` of them, with no
+ *   trailing zero
+ * @field exponent {int} the power of ten
+ */
+def struct Decimal {
+    units as int,
+    exponent as int
+};
+
+/**
+ * A magnitude rounded to `SIGNIFICANT_DIGITS` decimal digits.
+ *
+ * @param size {float} the magnitude, not negative
+ * @return {Decimal} its digits
+ */
+func decimalOf(size as float) {
+    def body as string init strings.lower(convert.toString($size));
+    def exponent as int init 0;
+    def mark as int init strings.indexOf($body, "e");
+    if ($mark >= 0) {
+        $exponent = convert.toInt(strings.replace($body[$mark + 1..len($body)], "+", ""));
+        $body = $body[..$mark];
+    }
+    def point as int init strings.indexOf($body, ".");
+    if ($point >= 0) {
+        $exponent = $exponent - (len($body) - $point - 1);
+        $body = $body[..$point] + $body[$point + 1..len($body)];
+    }
+    $body = strings.trimLeftSet($body, "0");
+    def units as int init 0;
+    if (len($body) > SIGNIFICANT_DIGITS) {
+        $exponent = $exponent + len($body) - SIGNIFICANT_DIGITS;
+        $units = convert.toInt($body[..SIGNIFICANT_DIGITS]);
+        if ($body[SIGNIFICANT_DIGITS..SIGNIFICANT_DIGITS + 1] >= "5") {
+            $units = $units + 1;
+        }
+    } elseif ($body != "") {
+        $units = convert.toInt($body);
+    }
+    if ($units == 0) {
+        return Decimal{units: 0, exponent: 0};
+    }
+    while ($units % 10 == 0) {
+        $units = $units // 10;
+        $exponent = $exponent + 1;
+    }
+    return Decimal{units: $units, exponent: $exponent};
+}
+
+/**
+ * The float nearest a decimal.
+ *
+ * @param d {Decimal} the digits
+ * @return {float} the number
+ * @throws {Error} kind "runtime" when it is past the range of a float
+ */
+func decimalValue(d as Decimal) {
+    if ($d.units == 0) {
+        return 0.0;
+    }
+    return convert.toFloat(convert.toString($d.units) + "e" + convert.toString($d.exponent));
+}
+
+/** Round to the nearest, a half away from zero. */
+def const ROUND_HALF as string init "half";
+
+/** Round away from zero. */
+def const ROUND_AWAY as string init "away";
+
+/** Round towards zero. */
+def const ROUND_TOWARD as string init "toward";
+
+/**
+ * A decimal rounded to a number of places.
+ *
+ * @param d {Decimal} the digits
+ * @param places {int} how many decimal places to keep, negative for tens
+ * @param mode {string} one of the three `ROUND_` constants
+ * @return {Decimal} the rounded digits
+ */
+func placedDecimal(d as Decimal, places as int, mode as string) {
+    def dropped as int init -$places - $d.exponent;
+    if ($dropped <= 0) {
+        return $d;
+    }
+    if ($dropped > SIGNIFICANT_DIGITS) {
+        # Less than a tenth of the last place kept.
+        if ($mode == ROUND_AWAY and $d.units > 0) {
+            return Decimal{units: 1, exponent: -$places};
+        }
+        return Decimal{units: 0, exponent: 0};
+    }
+    def scale as int init math.powInt(10, $dropped);
+    def units as int init $d.units // $scale;
+    def rest as int init $d.units % $scale;
+    if (($mode == ROUND_HALF and $rest * 2 >= $scale) or ($mode == ROUND_AWAY and $rest > 0)) {
+        $units = $units + 1;
+    }
+    return Decimal{units: $units, exponent: -$places};
+}
+
+/**
+ * A number rounded to `SIGNIFICANT_DIGITS`.
+ *
+ * @param amount {float} the number
+ * @return {float} the nearest number with that many digits
+ */
+func tidied(amount as float) {
+    def size as float init math.abs($amount);
+    if ($size > 1e307) {
+        # Rounding up could leave the range of a float.
+        return $amount;
+    }
+    def out as float init decimalValue(decimalOf($size));
+    if ($amount < 0.0) {
+        return -$out;
+    }
+    return $out;
+}
+
+/**
  * Render a boolean the way both formats write one.
  *
  * @param flag {bool} the value
@@ -576,9 +707,9 @@ export func toSerial(at as time.Time, date1904 as bool) as float {
     def wall as int init time.unix($at) + $at.offset;
     def seconds as int init $wall - time.unix(dateOrigin($date1904, false));
     def serial as float init convert.toFloat($seconds) / convert.toFloat(DAY_SECONDS);
-    # From the late origin 1900-02-28 lands on exactly PHANTOM_SERIAL, so the
-    # test is inclusive: every date before 1900-03-01 counts from the early one.
-    if (not $date1904 and $serial <= PHANTOM_SERIAL) {
+    # From the late origin 1900-02-28 is the whole of [60, 61): every instant
+    # before 1900-03-01 counts from the early one.
+    if (not $date1904 and $serial < PHANTOM_SERIAL + 1.0) {
         $seconds = $wall - time.unix(dateOrigin($date1904, true));
         $serial = convert.toFloat($seconds) / convert.toFloat(DAY_SECONDS);
     }
@@ -627,15 +758,16 @@ export func fromSerial(serial as float, date1904 as bool) as time.Time {
     def effective as float init $serial;
     def early as bool init not $date1904 and $serial < PHANTOM_SERIAL;
     if (not $date1904 and $serial >= PHANTOM_SERIAL and $serial < PHANTOM_SERIAL + 1.0) {
-        # Serial 60 is the day that never happened; read it as 1900-02-28.
-        $effective = PHANTOM_SERIAL - 1.0;
+        # Serial 60 is the day that never happened; read it as 1900-02-28, at
+        # the time of day the serial has.
+        $effective = $serial - 1.0;
         $early = true;
     }
     def origin as int init time.unix(dateOrigin($date1904, $early));
-    def seconds as float init $effective * convert.toFloat(DAY_SECONDS);
-    if ($seconds > convert.toFloat(MAX_UNIX - $origin)) {
+    # Compared in days, as the product of a huge serial would overflow.
+    if ($effective > convert.toFloat(MAX_UNIX - $origin) / convert.toFloat(DAY_SECONDS)) {
         fail("date serial " + convert.toString($serial) + " is past the year 2262, " +
             "the last a time.Time holds");
     }
-    return time.fromUnix($origin + math.round($seconds));
+    return time.fromUnix($origin + math.round($effective * convert.toFloat(DAY_SECONDS)));
 }

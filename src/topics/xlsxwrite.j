@@ -24,6 +24,9 @@ def const XLSX_PKG_REL_NS as string init "http://schemas.openxmlformats.org/pack
  */
 def const XLSX_FIRST_NUMFMT as int init 164;
 
+/** The most characters an XLSX cell's text may have. */
+export def const MAX_CELL_TEXT as int init 32767;
+
 /** The style index a plain cell uses. */
 def const XF_GENERAL as string init "0";
 
@@ -42,15 +45,16 @@ def const XF_DATETIME as string init "2";
  *
  * @param wb {Workbook} the workbook
  * @return {bytes} the `.xlsx` file
- * @throws {Error} kind "sheets" when the workbook has no sheets, or a formula
- *   or a style holds a character XML cannot carry
+ * @throws {Error} kind "sheets" when the workbook has no sheets, two sheet
+ *   names equal ignoring case, or a formula or a style with a character XML
+ *   cannot carry; kind "limit" when a text is longer than `MAX_CELL_TEXT` or a
+ *   format code than `MAX_FORMAT_CODE`, or more than `MAX_DENSE_CELLS` cells of
+ *   a sheet are styled
  * @example
  *   fs.writeBytes("out.xlsx", writeXlsx($wb));
  */
 export func writeXlsx(wb as Workbook) {
-    if (len($wb.sheets) == 0) {
-        fail("cannot write a workbook with no sheets");
-    }
+    checkWritable($wb);
     def shared as SharedStrings init collectSharedStrings($wb);
     # One style table for the whole workbook, because OOXML has one: `c/@s`
     # indexes `cellXfs`, which is a package-level part. Each sheet's own table
@@ -119,19 +123,39 @@ func collectSharedStrings(wb as Workbook) {
  *
  * @param s {Sheet} the sheet
  * @return {list of string} the texts, in row-major order
+ * @throws {Error} kind "limit" when a text is longer than `MAX_CELL_TEXT`
  */
 func sharedStringsOf(s as Sheet) {
     def out as list of string init [];
-    for (def line in rows($s)) {
-        for (def cell in $line) {
-            def v as Value init $cell;
-            match ($v) {
-                when Text(t) { $out[] = $t.body; }
+    for (def r in lists.sort(maps.keys($s.cellRows))) {
+        for (def i in 0..len($s.cellRows[$r].cols)) {
+            match ($s.cellRows[$r].values[$i]) {
+                when Text(t) {
+                    checkCellText($s.name, $r, $s.cellRows[$r].cols[$i], len($t.body));
+                    $out[] = $t.body;
+                }
                 else { continue; }
             }
         }
     }
     return $out;
+}
+
+/**
+ * Refuse a text longer than an XLSX cell may hold.
+ *
+ * @param name {string} the sheet name, for the message
+ * @param row {int} the cell's zero-based row
+ * @param col {int} the cell's zero-based column
+ * @param size {int} the text's length
+ * @throws {Error} kind "limit" when it is longer than `MAX_CELL_TEXT`
+ */
+func checkCellText(name as string, row as int, col as int, size as int) {
+    if ($size > MAX_CELL_TEXT) {
+        failLimit("cell " + cellRef(Ref{row: $row, col: $col}) + " of sheet " + quoted($name) +
+            " holds " + convert.toString($size) + " characters, past the " +
+            convert.toString(MAX_CELL_TEXT) + " an XLSX cell may have");
+    }
 }
 
 /**
@@ -171,31 +195,35 @@ def const XLSX_RESERVED_XFS as int init 3;
  *
  * @param wb {Workbook} the workbook
  * @return {XlsxFormats} the merged table and the per-sheet mapping
+ * @throws {Error} kind "limit" when a format code is longer than `MAX_FORMAT_CODE`
  */
 func collectXlsxFormats(wb as Workbook) {
     def styles as list of Style init [];
+    def slots as map of string to int init {};
     def indexOf as map of string to int init {};
     for (def sheetIndex in 0..len($wb.sheets)) {
         def sheet as Sheet init $wb.sheets[$sheetIndex];
         for (def local in 1..len($sheet.styles)) {
             def st as Style init $sheet.styles[$local];
-            def at as int init styleSlot($styles, $st);
-            if ($at < 0) {
+            checkFormatLength($st.format);
+            def slot as string init styleKey($st);
+            if (not maps.has($slots, $slot)) {
                 $styles[] = $st;
-                $at = len($styles) - 1;
+                $slots[$slot] = len($styles) - 1;
             }
-            $indexOf[formatKey($sheetIndex, $local)] = $at + XLSX_RESERVED_XFS;
+            $indexOf[formatKey($sheetIndex, $local)] = $slots[$slot] + XLSX_RESERVED_XFS;
         }
         for (def key in xlsxDatedStyles($sheet)) {
             def cut as int init strings.indexOf($key, ":");
             def st as Style init $sheet.styles[convert.toInt($key[..$cut])];
             $st.format = $key[$cut + 1..];
-            def at as int init styleSlot($styles, $st);
-            if ($at < 0) {
+            def slot as string init styleKey($st);
+            if (not maps.has($slots, $slot)) {
                 $styles[] = $st;
-                $at = len($styles) - 1;
+                $slots[$slot] = len($styles) - 1;
             }
-            $indexOf[convert.toString($sheetIndex) + ":" + $key] = $at + XLSX_RESERVED_XFS;
+            $indexOf[convert.toString($sheetIndex) + ":" + $key] = $slots[$slot] +
+                XLSX_RESERVED_XFS;
         }
     }
     return XlsxFormats{styles: $styles, indexOf: $indexOf};
@@ -245,19 +273,16 @@ func stampFormat(v as Value) {
 }
 
 /**
- * Where a style already sits in the merged table, if it does.
+ * Refuse a number format code longer than the format allows.
  *
- * @param styles {list of Style} the table so far
- * @param st {Style} the style to find
- * @return {int} the index, or `-1` when it is not there yet
+ * @param code {string} the code
+ * @throws {Error} kind "limit" when it is longer than `MAX_FORMAT_CODE`
  */
-func styleSlot(styles as list of Style, st as Style) {
-    for (def i in 0..len($styles)) {
-        if ($styles[$i] == $st) {
-            return $i;
-        }
+func checkFormatLength(code as string) {
+    if (len($code) > MAX_FORMAT_CODE) {
+        failLimit("the number format code " + quoted($code) + " is longer than the " +
+            convert.toString(MAX_FORMAT_CODE) + " characters XLSX allows");
     }
-    return -1;
 }
 
 /**
@@ -507,22 +532,18 @@ func xlsxWorkbookRels(wb as Workbook) {
  * @return {bytes} the styles part
  */
 func xlsxStyles(formats as XlsxFormats) {
-    def numFmts as list of string init distinctFormats($formats.styles);
-    def fonts as list of Style init distinctFonts($formats.styles);
-    def fills as list of string init distinctFills($formats.styles);
-    def borders as list of BorderStyle init distinctBorders($formats.styles);
-
+    def tables as StyleTables init styleTables($formats.styles);
     def parts as list of string init [];
     $parts[] = XML_DECLARATION;
     $parts[] = "<styleSheet xmlns=\"" + XLSX_NS + "\">";
-    $parts[] = xlsxNumFmtTable($numFmts);
-    $parts[] = xlsxFontTable($fonts);
-    $parts[] = xlsxFillTable($fills);
-    $parts[] = xlsxBorderTable($borders);
+    $parts[] = xlsxNumFmtTable($tables.numFmts);
+    $parts[] = xlsxFontTable($tables.fonts);
+    $parts[] = xlsxFillTable($tables.fills);
+    $parts[] = xlsxBorderTable($tables.borders);
     $parts[] = "<cellStyleXfs count=\"1\">" +
         "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>" +
         "</cellStyleXfs>";
-    $parts[] = xlsxCellXfs($formats, $numFmts, $fonts, $fills, $borders);
+    $parts[] = xlsxCellXfs($formats, $tables);
     $parts[] = "<cellStyles count=\"1\">" +
         "<cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>";
     $parts[] = tagClose("styleSheet");
@@ -530,43 +551,64 @@ func xlsxStyles(formats as XlsxFormats) {
 }
 
 /**
- * The distinct number format codes the styles use and the file must define.
+ * The indexed tables `cellXfs` combines, each with a lookup by value.
  *
- * A code Excel has built in (`@`, `0.00`, ...) is written by its id instead,
- * as Excel writes it, so it needs no entry of its own.
- *
- * @param styles {list of Style} the workbook's styles
- * @return {list of string} the codes, in first-seen order
+ * @field numFmts {list of string} the format codes the file defines, in
+ *   first-seen order; a code Excel has built in (`@`, `0.00`, ...) is written
+ *   by its id and is not among them
+ * @field numFmtAt {map of string to int} code to index
+ * @field fonts {list of Style} styles reduced to their font, index 0 the default
+ * @field fontAt {map of string to int} the font's `styleKey` to index
+ * @field fills {list of string} the fill colours; the first two are the
+ *   `none` and `gray125` the format reserves, as `""`
+ * @field fillAt {map of string to int} colour to index
+ * @field borders {list of BorderStyle} the edge weights, index 0 none
  */
-func distinctFormats(styles as list of Style) {
-    def out as list of string init [];
-    for (def st in $styles) {
-        if ($st.format == "" or builtinFormatId($st.format) >= 0) {
-            continue;
-        }
-        if (not lists.contains($out, $st.format)) {
-            $out[] = $st.format;
-        }
-    }
-    return $out;
-}
+def struct StyleTables {
+    numFmts as list of string,
+    numFmtAt as map of string to int,
+    fonts as list of Style,
+    fontAt as map of string to int,
+    fills as list of string,
+    fillAt as map of string to int,
+    borders as list of BorderStyle
+};
 
 /**
- * The distinct fonts the styles use.
- *
- * A font is the four text properties together, since OOXML indexes them as
- * one record. Index 0 is the default, which is always written.
+ * The distinct number formats, fonts, fills and borders the styles use.
  *
  * @param styles {list of Style} the workbook's styles
- * @return {list of Style} styles reduced to their font, index 0 the default
+ * @return {StyleTables} the tables
  */
-func distinctFonts(styles as list of Style) {
-    def out as list of Style init [];
-    $out[] = style();
+func styleTables(styles as list of Style) {
+    def out as StyleTables init StyleTables{
+        numFmts: [],
+        numFmtAt: {},
+        fonts: [style()],
+        fontAt: {},
+        fills: ["", ""],
+        fillAt: {"": 0},
+        borders: [BorderStyle.NoBorder]
+    };
+    $out.fontAt[styleKey(style())] = 0;
     for (def st in $styles) {
-        def bare as Style init fontOnly($st);
-        if (not isPlain($bare) and styleSlot($out, $bare) < 0) {
-            $out[] = $bare;
+        if ($st.format != "" and builtinFormatId($st.format) < 0 and
+            not maps.has($out.numFmtAt, $st.format)) {
+            $out.numFmtAt[$st.format] = len($out.numFmts);
+            $out.numFmts[] = $st.format;
+        }
+        def font as Style init fontOnly($st);
+        def fontKey as string init styleKey($font);
+        if (not maps.has($out.fontAt, $fontKey)) {
+            $out.fontAt[$fontKey] = len($out.fonts);
+            $out.fonts[] = $font;
+        }
+        if (not maps.has($out.fillAt, $st.background)) {
+            $out.fillAt[$st.background] = len($out.fills);
+            $out.fills[] = $st.background;
+        }
+        if (borderToOoxml($st.border) != "" and not borderSeen($out.borders, $st.border)) {
+            $out.borders[] = $st.border;
         }
     }
     return $out;
@@ -586,45 +628,6 @@ func fontOnly(st as Style) {
     $out.fontName = $st.fontName;
     $out.fontSize = $st.fontSize;
     $out.colour = $st.colour;
-    return $out;
-}
-
-/**
- * The distinct fills the styles use.
- *
- * The first two entries are reserved by the format: `none` and `gray125`.
- * Excel refuses a style sheet without them.
- *
- * @param styles {list of Style} the workbook's styles
- * @return {list of string} the fill colours, the first two being the reserved
- *   pair as `""`
- */
-func distinctFills(styles as list of Style) {
-    def out as list of string init [];
-    $out[] = "";
-    $out[] = "";
-    for (def st in $styles) {
-        if ($st.background != "" and not lists.contains($out, $st.background)) {
-            $out[] = $st.background;
-        }
-    }
-    return $out;
-}
-
-/**
- * The distinct border weights the styles use.
- *
- * @param styles {list of Style} the workbook's styles
- * @return {list of BorderStyle} the weights, index 0 always no border
- */
-func distinctBorders(styles as list of Style) {
-    def out as list of BorderStyle init [];
-    $out[] = BorderStyle.NoBorder;
-    for (def st in $styles) {
-        if (borderToOoxml($st.border) != "" and not borderSeen($out, $st.border)) {
-            $out[] = $st.border;
-        }
-    }
     return $out;
 }
 
@@ -770,18 +773,10 @@ func xlsxBorderTable(borders as list of BorderStyle) {
  * The `<cellXfs>` table: the three reserved entries, then one per style.
  *
  * @param formats {XlsxFormats} the workbook's merged style table
- * @param numFmts {list of string} the distinct format codes
- * @param fonts {list of Style} the distinct fonts
- * @param fills {list of string} the distinct fill colours
- * @param borders {list of BorderStyle} the distinct weights
+ * @param tables {StyleTables} the tables it points into
  * @return {string} the table
  */
-func xlsxCellXfs(
-    formats as XlsxFormats,
-    numFmts as list of string,
-    fonts as list of Style,
-    fills as list of string,
-    borders as list of BorderStyle) {
+func xlsxCellXfs(formats as XlsxFormats, tables as StyleTables) {
     def parts as list of string init [];
     def count as int init XLSX_RESERVED_XFS + len($formats.styles);
     $parts[] = tagOpenWith("cellXfs", {"count": convert.toString($count)});
@@ -792,7 +787,7 @@ func xlsxCellXfs(
     $parts[] = "<xf numFmtId=\"22\" fontId=\"0\" fillId=\"0\" borderId=\"0\"" +
         " xfId=\"0\" applyNumberFormat=\"1\"/>";
     for (def st in $formats.styles) {
-        $parts[] = xlsxCellXf($st, $numFmts, $fonts, $fills, $borders);
+        $parts[] = xlsxCellXf($st, $tables);
     }
     $parts[] = tagClose("cellXfs");
     return strings.join($parts, "");
@@ -802,30 +797,22 @@ func xlsxCellXfs(
  * One `<xf>` combining a style's entries from the four tables.
  *
  * @param st {Style} the style
- * @param numFmts {list of string} the distinct format codes
- * @param fonts {list of Style} the distinct fonts
- * @param fills {list of string} the distinct fill colours
- * @param borders {list of BorderStyle} the distinct weights
+ * @param tables {StyleTables} the tables it points into
  * @return {string} the `xf` element
  */
-func xlsxCellXf(
-    st as Style,
-    numFmts as list of string,
-    fonts as list of Style,
-    fills as list of string,
-    borders as list of BorderStyle) {
+func xlsxCellXf(st as Style, tables as StyleTables) {
     def attrs as map of string to string init {};
     def numFmtId as int init 0;
     if ($st.format != "") {
         $numFmtId = builtinFormatId($st.format);
     }
     if ($numFmtId < 0) {
-        $numFmtId = XLSX_FIRST_NUMFMT + stringIndex($numFmts, $st.format);
+        $numFmtId = XLSX_FIRST_NUMFMT + $tables.numFmtAt[$st.format];
     }
     $attrs["numFmtId"] = convert.toString($numFmtId);
-    $attrs["fontId"] = convert.toString(fontIndex($fonts, $st));
-    $attrs["fillId"] = convert.toString(fillIndex($fills, $st.background));
-    $attrs["borderId"] = convert.toString(borderIndex($borders, $st.border));
+    $attrs["fontId"] = convert.toString($tables.fontAt[styleKey(fontOnly($st))]);
+    $attrs["fillId"] = convert.toString($tables.fillAt[$st.background]);
+    $attrs["borderId"] = convert.toString(borderIndex($tables.borders, $st.border));
     $attrs["xfId"] = "0";
     # Excel ignores a property the xf does not claim to apply.
     if ($numFmtId != 0) {
@@ -891,39 +878,6 @@ func stringIndex(haystack as list of string, needle as string) {
 }
 
 /**
- * Which `<font>` a style points at.
- *
- * @param fonts {list of Style} the distinct fonts
- * @param st {Style} the style
- * @return {int} the index, 0 for the default
- */
-func fontIndex(fonts as list of Style, st as Style) {
-    def at as int init styleSlot($fonts, fontOnly($st));
-    if ($at < 0) {
-        return 0;
-    }
-    return $at;
-}
-
-/**
- * Which `<fill>` a style points at.
- *
- * @param fills {list of string} the distinct fill colours
- * @param background {string} the style's fill, `""` for none
- * @return {int} the index, 0 for no fill
- */
-func fillIndex(fills as list of string, background as string) {
-    if ($background == "") {
-        return 0;
-    }
-    def at as int init stringIndex($fills, $background);
-    if ($at < 0) {
-        return 0;
-    }
-    return $at;
-}
-
-/**
  * Which `<border>` a style points at.
  *
  * @param borders {list of BorderStyle} the distinct weights
@@ -986,30 +940,30 @@ func xlsxWorksheet(
     $parts[] = xlsxSheetViews($s.layout);
     $parts[] = xlsxCols($s.layout);
     $parts[] = tagOpen("sheetData");
-    def lines as list of list of Value init rows($s);
+    def lines as list of SheetLine init sheetLines($s);
     def columns as list of string init columnNames($s.colCount);
-    for (def r in 0..len($lines)) {
+    for (def i in 0..len($lines)) {
         # The style lookups stay in this loop: a helper handed the sheet once
         # per row copied it every time, which made a large sheet quadratic.
         # Each reference is spelled once, from the column names and the row
         # number, rather than rebuilt by cellRef for every use.
-        def rowText as string init convert.toString($r + 1);
-        def locals as list of int init rowStyleIndices($s, $r);
+        def rowText as string init convert.toString($lines[$i].row + 1);
         def styleIndices as list of string init [];
-        for (def c in 0..len($lines[$r])) {
+        for (def j in 0..len($lines[$i].cols)) {
+            def local as int init $lines[$i].styles[$j];
             $styleIndices[] = xlsxStyleIndex(
                 $formats,
                 $sheetIndex,
-                $locals[$c],
+                $local,
                 $s.styles,
-                $lines[$r][$c]);
-            if ($locals[$c] > 0 and isFormula($lines[$r][$c]) and
-                isDateFormat($s.styles[$locals[$c]])) {
-                $lines[$r][$c] = withSerialResult($lines[$r][$c], $date1904);
+                $lines[$i].values[$j]);
+            if ($local > 0 and isFormula($lines[$i].values[$j]) and
+                isDateFormat($s.styles[$local])) {
+                $lines[$i].values[$j] = withSerialResult($lines[$i].values[$j], $date1904);
             }
         }
         def line as string init xlsxRowMarkup(
-            $lines[$r],
+            $lines[$i],
             $styleIndices,
             RowSpelling{columns: $columns, row: $rowText},
             $shared,
@@ -1108,32 +1062,28 @@ def struct RowSpelling {
  * carries its own reference, so an absent cell is not written. A row
  * with nothing in it is not written either, and comes back as `""`.
  *
- * @param line {list of Value} the row's values, left to right
- * @param styleIndices {list of string} the `cellXfs` index per column
+ * @param line {SheetLine} the row's cells and styled blanks
+ * @param styleIndices {list of string} the `cellXfs` index of each
  * @param at {RowSpelling} the column names and the row number, as written
  * @param shared {SharedStrings} the shared string table
  * @param date1904 {bool} whether the workbook uses the 1904 date system
  * @return {string} the row element, or `""` when the row is empty
  */
 func xlsxRowMarkup(
-    line as list of Value,
+    line as SheetLine,
     styleIndices as list of string,
     at as RowSpelling,
     shared as SharedStrings,
     date1904 as bool) {
     def cells as list of string init [];
-    for (def c in 0..len($line)) {
-        def styleIndex as string init XF_GENERAL;
-        if ($c < len($styleIndices)) {
-            $styleIndex = $styleIndices[$c];
-        }
+    for (def i in 0..len($line.cols)) {
         # A styled blank cell is still written: that is how a blank gets a
         # background or a border.
-        if (not isEmpty($line[$c]) or $styleIndex != XF_GENERAL) {
+        if (not isEmpty($line.values[$i]) or $styleIndices[$i] != XF_GENERAL) {
             $cells[] = xlsxCellMarkup(
-                $at.columns[$c] + $at.row,
-                $line[$c],
-                $styleIndex,
+                $at.columns[$line.cols[$i]] + $at.row,
+                $line.values[$i],
+                $styleIndices[$i],
                 $shared,
                 $date1904);
         }

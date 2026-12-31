@@ -124,11 +124,27 @@ func openWholeSheetRows(raw as bytes, kind as Format, sheetName as string) {
     # one cursor implementation serves every format.
     def parts as list of string init [];
     $parts[] = "<rows>";
-    # No style names: the cursor hands back values, and a caller streaming a
-    # sheet is reading data rather than formatting.
-    def unstyled as list of string init [];
-    for (def line in rows($s)) {
-        $parts[] = odsRowMarkup($line, $unstyled);
+    # No styles: the cursor hands back values, and a caller streaming a sheet
+    # is reading data rather than formatting. Every row has its own element,
+    # as the cursor counts elements.
+    def empty as SheetLine init SheetLine{row: 0, cols: [], values: [], styles: []};
+    def blank as string init odsRowMarkup($empty, [], 0);
+    for (def r in 0..$s.rowCount) {
+        if (not maps.has($s.cellRows, $r)) {
+            $parts[] = $blank;
+            continue;
+        }
+        def line as SheetLine init SheetLine{
+            row: $r,
+            cols: $s.cellRows[$r].cols,
+            values: $s.cellRows[$r].values,
+            styles: []
+        };
+        def unstyled as list of string init [];
+        for (def c in $line.cols) {
+            $unstyled[] = "";
+        }
+        $parts[] = odsRowMarkup($line, $unstyled, 0);
     }
     $parts[] = "</rows>";
     # Not partsBytes: this markup never leaves the cursor, and delimited text

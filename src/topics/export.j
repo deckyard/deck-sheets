@@ -20,6 +20,15 @@
 export def const MAX_EXPORT_ROWS as int init 100000;
 
 /**
+ * How many cells an export will lay out, the empty ones included.
+ *
+ * Every column of every row up to the sheet's extent becomes markup or a
+ * drawn cell, so two cells far apart ask for a document of the rectangle
+ * between them.
+ */
+export def const MAX_EXPORT_CELLS as int init 4000000;
+
+/**
  * Render a sheet as an HTML table.
  *
  * The styles come with it, as inline CSS: the point of an HTML export is to
@@ -33,7 +42,8 @@ export def const MAX_EXPORT_ROWS as int init 100000;
  *
  * @param s {Sheet} the sheet
  * @return {string} a `<table>` element
- * @throws {Error} kind "limit" when the sheet has more rows than `MAX_EXPORT_ROWS`
+ * @throws {Error} kind "limit" when the sheet has more rows than
+ *   `MAX_EXPORT_ROWS` or its extent more cells than `MAX_EXPORT_CELLS`
  * @example
  *   fs.writeString("out.html", toHtml(sheetByName($wb, "Q3")));
  */
@@ -171,10 +181,10 @@ func htmlStyleText(st as Style) {
         $rules[] = "font-size:" + numberAttr($st.fontSize) + "pt";
     }
     if ($st.colour != "") {
-        $rules[] = "color:#" + $st.colour;
+        $rules[] = "color:#" + xmlEscape($st.colour);
     }
     if ($st.background != "") {
-        $rules[] = "background-color:#" + $st.background;
+        $rules[] = "background-color:#" + xmlEscape($st.background);
     }
     def align as string init alignToOoxml($st.align);
     if ($align != "") {
@@ -818,7 +828,8 @@ func hexByte(rgb as string, at as int) {
  * Refuse a sheet too large to lay out.
  *
  * @param s {Sheet} the sheet
- * @throws {Error} kind "limit" when it has more rows than `MAX_EXPORT_ROWS`
+ * @throws {Error} kind "limit" when it has more rows than `MAX_EXPORT_ROWS` or
+ *   its extent more cells than `MAX_EXPORT_CELLS`
  */
 func checkExportSize(s as Sheet) {
     if ($s.rowCount > MAX_EXPORT_ROWS) {
@@ -826,5 +837,12 @@ func checkExportSize(s as Sheet) {
             " rows, past the " + convert.toString(MAX_EXPORT_ROWS) +
             " an export will lay out; slice it, or stream it with openRows " +
             "and build the document yourself");
+    }
+    if ($s.rowCount * $s.colCount > MAX_EXPORT_CELLS) {
+        failLimit("sheet " + quoted($s.name) + " spans " + convert.toString($s.rowCount) +
+            " rows by " + convert.toString($s.colCount) + " columns, past the " +
+            convert.toString(MAX_EXPORT_CELLS) +
+            " cells an export will lay out; copy the part that is used to a " +
+            "sheet of its own");
     }
 }
