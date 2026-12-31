@@ -381,7 +381,7 @@ func odfSkipSkeleton(chars as list of string, at as int) {
             $i = $i + 2;
             continue;
         }
-        if ($ch == "/" or $ch == " ") {
+        if ($ch == "/" or ($ch == " " and odfDigitsFollow($chars, $i))) {
             # A fraction's slash and the space before it belong to the
             # skeleton, not to the literals around it.
             $i = $i + 1;
@@ -397,6 +397,22 @@ func odfSkipSkeleton(chars as list of string, at as int) {
         return $i;
     }
     return $i;
+}
+
+/**
+ * Whether the first character after a run of spaces is a digit placeholder.
+ * If not, as in `0 "kg"`, the spaces are literal text.
+ *
+ * @param chars {list of string} the section's characters
+ * @param at {int} where the run starts
+ * @return {bool} whether the skeleton goes on behind it
+ */
+func odfDigitsFollow(chars as list of string, at as int) {
+    def i as int init $at;
+    while ($i < len($chars) and $chars[$i] == " ") {
+        $i = $i + 1;
+    }
+    return $i < len($chars) and isSlotChar($chars[$i]);
 }
 
 /**
@@ -661,8 +677,24 @@ func odfDateBody(section as string) {
     def tokens as list of string init dateTokens($section);
     def parts as list of string init [];
     def pending as list of string init [];
+    def written as int init 0;
     for (def i in 0..len($tokens)) {
+        if ($i < $written) {
+            continue;
+        }
         def token as string init $tokens[$i];
+        def places as int init 0;
+        if ($i + 1 < len($tokens)) {
+            $places = secondPlacesAt($tokens, $i + 1);
+        }
+        if ($places > 0) {
+            # The point and the zeros after it are an attribute of the seconds.
+            $parts[] = odfTextRun(strings.join($pending, ""));
+            $pending = [];
+            $parts[] = odfSecondsElement($token, $places);
+            $written = $i + 2 + $places;
+            continue;
+        }
         if (strings.startsWith($token, LITERAL_MARK)) {
             $pending[] = $token[1..len($token)];
             continue;
@@ -732,6 +764,21 @@ func odfClockElement(letter as string, width as int) {
         return odfDatePart("number:seconds", $width >= 2);
     }
     return odfDatePart("number:minutes", $width >= 2);
+}
+
+/**
+ * The seconds element for a token with a fraction behind it.
+ *
+ * @param token {string} the token, `s`, `ss` or an elapsed `[s]`
+ * @param places {int} how many decimal places
+ * @return {string} the element
+ */
+func odfSecondsElement(token as string, places as int) {
+    def attrs as map of string to string init {"number:decimal-places": convert.toString($places)};
+    if (len(strings.replace(strings.replace($token, "[", ""), "]", "")) >= 2) {
+        $attrs["number:style"] = "long";
+    }
+    return tagEmpty("number:seconds", $attrs);
 }
 
 /**
@@ -932,7 +979,7 @@ func odfComponentCode(src as bytes, node as Node) {
         when "day-of-week" { return odfRepeated($src, $node, "dddd", "ddd"); }
         when "hours" { return odfRepeated($src, $node, "hh", "h"); }
         when "minutes" { return odfRepeated($src, $node, "mm", "m"); }
-        when "seconds" { return odfRepeated($src, $node, "ss", "s"); }
+        when "seconds" { return odfSecondsCodeOf($src, $node); }
         when "am-pm" { return "AM/PM"; }
         else { return ""; }
     }
@@ -1146,6 +1193,22 @@ func odfMonthCodeOf(src as bytes, node as Node) {
         return "mm";
     }
     return "m";
+}
+
+/**
+ * The seconds as a format token, with the decimal places they show.
+ *
+ * @param src {bytes} the part the style is in
+ * @param node {Node} the element
+ * @return {string} the fragment, such as `ss.000`
+ */
+func odfSecondsCodeOf(src as bytes, node as Node) {
+    def token as string init odfRepeated($src, $node, "ss", "s");
+    def places as int init odfDigitCount($src, $node, "decimal-places", 0);
+    if ($places == 0) {
+        return $token;
+    }
+    return $token + "." + strings.replicate("0", $places);
 }
 
 /**

@@ -93,6 +93,25 @@ func testOdfLiterals() {
     assertOdfRoundTrip("0.00");
 }
 
+func testOdfLiteralBehindASpace() {
+    testing.assertTrue(strings.contains(
+        odfNumberStyle("N1", "0 \"kg\""),
+        "<number:text> kg</number:text>"));
+    # the space comes back inside the quotes, which shows the same
+    testing.assertEqual(odfRoundTrip("0 \"kg\""), "0\" kg\"");
+    assertOdfRoundTrip("# ?/?");
+}
+
+func testOdfFractionOfASecond() {
+    testing.assertTrue(strings.contains(
+        odfNumberStyle("N1", "hh:mm:ss.000"),
+        "<number:seconds number:decimal-places=\"3\" number:style=\"long\"/>"));
+    assertOdfRoundTrip("hh:mm:ss.000");
+    assertOdfRoundTrip("ss.0");
+    assertOdfRoundTrip("s.00 AM/PM");
+    assertOdfRoundTrip("hh:mm:ss");
+}
+
 func testOdfScientific() {
     def body as string init odfNumberStyle("N1", "0.00E+00");
     testing.assertTrue(strings.contains($body, "number:scientific-number"));
